@@ -1,0 +1,62 @@
+import pytest
+
+from hometax.conversion import TAXES, check_file, tax_name, transfer_kind
+
+
+def header(form: str, kind: str = "03") -> bytes:
+    return f"01{form}{'1' * 13}01".encode("ascii") + f"22{kind}".encode("ascii") + b"1" * 20
+
+
+def test_tax_names_and_aliases():
+    assert tax_name("gift") == "증여세" and tax_name("양도소득세") == "양도소득세"
+    assert set(TAXES) == {"양도소득세", "증여세", "상속세"}
+    with pytest.raises(ValueError):
+        tax_name("부가가치세")
+
+
+def test_file_must_match_the_chosen_tax(tmp_path):
+    gift = tmp_path / "증여.01"
+    gift.write_bytes(header("G101500"))
+    check_file("증여세", gift)
+    with pytest.raises(RuntimeError, match="양도소득세 신고 파일이 아닙니다"):
+        check_file("양도소득세", gift)
+    check_file("상속세", gift)  # 상속세 서식코드는 표본이 없어 대조하지 않는다
+
+
+@pytest.mark.parametrize("code, kind", [("03", "예정신고"), ("01", "확정신고"), ("99", "")])
+def test_transfer_kind_reads_the_report_code(tmp_path, code, kind):
+    transfer = tmp_path / "양도.01"
+    transfer.write_bytes(header("C116300", code))
+    assert transfer_kind(transfer) == kind
+
+
+def amount_record(form: str, spans: dict[tuple[int, int], int], length: int) -> bytes:
+    record = bytearray(b"03" + form.encode("ascii") + b"0" * (length - 2 - len(form)))
+    for (start, end), value in spans.items():
+        record[start:end] = str(value).rjust(end - start, "0").encode("ascii")
+    return bytes(record)
+
+
+def test_gift_and_inheritance_amounts_come_from_record_03(tmp_path):
+    from hometax.amounts import file_amounts
+    gift = tmp_path / "증여.01"
+    gift.write_bytes(b"01G101500\r\n" + amount_record(
+        "G101500", {(178, 191): 10_000_000, (196, 209): 1_000_000, (209, 222): 300_000}, 550) + b"\r\n")
+    assert file_amounts("증여세", gift) == {"tax_base": 10_000_000, "computed_tax": 1_000_000, "surcharge": 300_000}
+    inherit = tmp_path / "상속.01"
+    inherit.write_bytes(amount_record("G101000", {(51, 65): 500_000_000, (70, 84): 90_000_000}, 700))
+    assert file_amounts("상속세", inherit) == {"tax_base": 500_000_000, "computed_tax": 90_000_000, "surcharge": 0}
+    assert file_amounts("상속세", gift) is None
+
+
+def test_transfer_amounts_come_from_the_total_row(tmp_path):
+    from hometax.amounts import file_amounts
+
+    def row(area: str, rate: str, base: int, computed: int) -> bytes:
+        return amount_record("C116300" + area + rate, {(51, 64): base, (69, 82): computed}, 417)
+
+    transfer = tmp_path / "양도.01"
+    rows = [b"01C116300", row("1", "10", 5, 1), row("Z", "00", 164_700_000, 42_646_000), row("Z", "98", 0, 0)]
+    transfer.write_bytes(b"\r\n".join(rows) + b"\r\n")
+    assert file_amounts("양도소득세", transfer) == {
+        "tax_base": 164_700_000, "computed_tax": 42_646_000, "surcharge": 0}

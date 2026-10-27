@@ -1,0 +1,4 @@
+# 홈택스·위택스 실제 실행용 시스템 Python 의존성
+playwright==1.62.0
+pywin32==312
+pywinauto==0.6.9

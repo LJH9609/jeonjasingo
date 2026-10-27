@@ -1,0 +1,54 @@
+# 전자신고
+
+양도석사가 만든 신고 파일을 홈택스·위택스에 제출하고 접수증·납부서를 받는 프로그램이다. 2026-10-27 양도석사에서 분리했다(양도석사 결정 0017). 신고 파일을 만드는 일은 양도석사가 하고, 이 프로그램은 제출만 한다.
+
+| 신고 | 파일 | 하는 일 |
+|---|---|---|
+| 홈택스 | 양도소득세·증여세·상속세 `.01` | 파일변환신고: 로그인 → 업로드·검증 → 제출 → 접수증·납부서 PDF → 파일명변경기로 이름 바꾸기 |
+| 위택스 | 개인지방소득세 양도소득분 `.Y13` | 회계파일신고: 검증(Ego Lite) 또는 Chrome에서 검증·제출, 가상계좌가 찍힌 납부서 PDF |
+| 일괄 | `.01`·`.Y13` 여러 개 | 위택스 제출 → 홈택스 신고 → 위택스 납부서 순서 |
+
+## 준비 (PC마다 한 번)
+
+```powershell
+.\setup.ps1
+```
+
+- 화면용 `.venv`(PySide6)를 만들고, 실제 브라우저 조작용 시스템 Python(`py`)에 `requirements-browser.txt`(Playwright·pywin32·pywinauto)를, `wetax/`에 Node 의존성을 설치한 뒤 자동 검증을 돌린다.
+- 홈택스 로그인 저장: `py -m hometax.login save "<(홈택스)아이디, 비밀번호.txt>"` → DPAPI 암호문으로 저장한다. 위택스는 「위택스 신고」 창의 「자동 로그인 설정」.
+- 접수증 이름 바꾸기는 같은 폴더의 `파일명변경기`(또는 환경변수 `YANGDOSEOKSA_RENAMER_DIR`)를 쓴다.
+
+## 실행
+
+- `run.pyw` 더블클릭 → 시작 창에서 「홈택스 신고」·「위택스 신고」·「일괄 신고」.
+- 양도석사의 신고 버튼도 이 프로그램을 연다: `main.py hometax|wetax|batch [--tax 세목] [신고파일...]`.
+- 명령줄(시스템 Python, 이 폴더에서):
+
+```powershell
+py -m hometax.login login                              # 전용 Chrome 로그인
+py -m hometax.conversion run <세목> <신고파일> [폴더]     # 로그인부터 접수증·파일명 변경까지
+py -m hometax.conversion prepare <세목> <신고파일>        # 로그인·업로드·검증·제출 목록 요약(제출 안 함)
+py -m hometax.conversion receipt <접수번호> <폴더> <세목>  # 이미 접수된 신고의 PDF만 재발급
+py -m wetax.conversion prepare <신고파일.Y13> --resume-login  # Ego Lite 검증만
+py -m wetax.conversion run <신고파일.Y13>                 # Chrome 검증 후 실제 제출
+py -m wetax.slip <신고파일.Y13> [폴더] --wait 20          # 가상계좌가 찍힌 납부서 PDF
+py -m hometax.batch <파일...> [--out 폴더] [--wait 분]     # 일괄 신고
+```
+
+## 저장 위치
+
+양도석사 시절 위치를 그대로 쓴다. 바꾸면 저장된 로그인·재제출 방지 이력이 끊긴다.
+
+- `%LOCALAPPDATA%\yangdoseoksa\hometax_credentials.json`, `wetax_credentials.json`: 로그인 암호문(현재 Windows 사용자만 복호화)
+- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 제출 이력(`automation.json`)·잠금·실행 기록(`logs\`)
+- `%LOCALAPPDATA%\yangdoseoksa\hometax-chrome`, `wetax-chrome`, `wetax\`: 전용 Chrome 프로필·위택스 상태
+
+## 검증
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs
+```
+
+검사는 가상 자료만 쓴다. 실제 사이트 제출·접수의 증거가 아니다. 현재 검증 상태는 [제출 검증표](docs/taxfiling-verification-20261023.md), 범위와 근거는 [홈택스 결정 0011](docs/decisions/0011-hometax-submission.md)·[위택스 결정 0016](docs/decisions/0016-wetax-transfer-submission.md)에 있다.

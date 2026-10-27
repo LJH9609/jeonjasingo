@@ -1,0 +1,186 @@
+"""홈택스 아이디 로그인.
+
+사용법 (사용자가 직접 실행):
+  py -m hometax.login save "D:\\...\\(홈택스)아이디, 비밀번호.txt"   # DPAPI 암호문으로 저장
+  py -m hometax.login login                                          # 전용 Chrome에서 로그인(인증서 창 포함)
+  py -m hometax.login sign                                           # 떠 있는 인증서 창에 서명
+"""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+from . import credentials, popups, runlog
+from .browser import hometax_page
+
+FRAME = "#mf_txppWframe_"  # 2026-10-19 로그인 상자 ID 앞부분(10-21 이후 loginboxFrame_ 아래로 바뀜, _open_id_login 참고)
+
+
+def is_logged_in(page) -> bool:
+    return page.locator("#mf_wfHeader_group1503").filter(has_text="로그아웃").count() > 0 or \
+        page.get_by_text("로그아웃", exact=True).first.is_visible()
+
+
+def _cert_password(page):
+    """MagicLine 인증서 선택창(dscert 프레임)의 비밀번호 칸. 창이 떠 있지 않으면 None."""
+    frame = page.frame(name="dscert")
+    if frame is None:
+        return None
+    field = frame.locator("#input_cert_pw")
+    return field if field.count() and field.is_visible() else None
+
+
+def _sign(page, password: str) -> None:
+    """인증서 목록에서 선택된 인증서(홈택스가 기본 선택)로 서명한다."""
+    field = _cert_password(page)
+    if field is None:
+        raise RuntimeError("인증서 선택창이 떠 있지 않습니다.")
+    # MagicLine은 키 입력 이벤트로 값을 받으므로 fill 대신 한 글자씩 실제 키를 보낸다.
+    field.click()
+    field.press_sequentially(password, delay=40)
+    page.frame(name="dscert").locator("#btn_confirm_iframe").click()
+
+
+def _open_id_login(page, user_id: str, password: str) -> None:
+    """머리글 「로그인」 → 「아이디 로그인」 탭 → 아이디·비밀번호 → 「로그인」.
+
+    2026-10-21 홈택스가 로그인 상자 요소 ID를 `mf_txppWframe_loginboxFrame_…`로 바꿔 종전 ID(anchor15·iptUserId·
+    iptUserPw·anchor25)가 사라졌다. ID 끝부분과 보이는 글자로 찾아 다음 변경에도 버티게 한다."""
+    # 2026-10-23: 전체 로그인 화면에서는 머리글을 다시 누르지 않는다.
+    # 같은 문구의 숨은 제목이 있어 실제 버튼 역할로 구별한다.
+    tab = page.get_by_role("button", name="아이디 로그인", exact=True)
+    if not tab.is_visible():
+        page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
+    tab.click()
+    page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
+    page.locator("input[id$='_iptUserPw']:visible").first.fill(password)
+    submit = page.get_by_role("button", name="로그인", exact=True).filter(visible=True)
+    if submit.count() != 1:
+        raise RuntimeError("아이디 로그인 버튼을 한 개로 확인하지 못했습니다.")
+    # 로그인 뒤 메인 화면의 장시간 연결 때문에 클릭 자체가 시간 초과여도
+    # 로그인은 성공한 경우가 있었다. 완료는 아래 상태 폴링으로 판단한다.
+    submit.click(no_wait_after=True)
+
+
+NOTICE_GRACE = 3.0  # 규칙에 없는 알림이 이만큼 계속 떠 있으면 기다리지 않고 멈춘다(초)
+
+
+def _unknown_notices(page) -> list[str]:
+    return [m for m in popups.visible_messages(page) if not any(key in m for key, _ in popups.RULES)]
+
+
+def _wait_logged_in_or_cert(page, timeout: float = 20.0, notices: list[str] | None = None) -> str:
+    """로그인 완료("in")·인증서 창("cert")·규칙에 없는 알림("notice")·시간 초과("unknown").
+
+    2026-10-27 로그인 직후 메뉴로 넘어가지 않고 멈춘 실행이 있었다. 규칙에 없는 알림이 떠 있으면
+    시간 초과까지 기다리지 않고 그 문구를 notices에 담아 돌려준다(누르지 않는다)."""
+    deadline = time.monotonic() + timeout
+    seen_since = None
+    while time.monotonic() < deadline:
+        # 같은 문구의 숨은 요소가 앞에 있어도 보이는 「로그아웃」이 하나라도 있으면 로그인으로 본다.
+        if page.get_by_text("로그아웃", exact=True).filter(visible=True).count() > 0:
+            return "in"
+        if _cert_password(page) is not None:
+            return "cert"
+        # 인증 직후 「세무대리인 전용 화면」 알림이 떠야 로그아웃 메뉴가 보인다.
+        popups.handle(page, rounds=1, wait=0)
+        unknown = _unknown_notices(page)
+        if not unknown:
+            seen_since = None
+        elif seen_since is None:
+            seen_since = time.monotonic()
+        elif time.monotonic() - seen_since >= NOTICE_GRACE:
+            if notices is not None:
+                notices[:] = unknown
+            return "notice"
+        time.sleep(0.5)
+    return "unknown"
+
+
+def _notice_message(notices: list[str]) -> str:
+    text = " / ".join(" ".join(m.split()) for m in notices)[:120]
+    return f"로그인 중 처리 규칙에 없는 화면 알림이 떠서 멈췄습니다: 「{text}」 Chrome에서 알림을 확인하세요."
+
+
+def login() -> str:
+    """아이디 로그인 뒤 이어지는 인증서 창까지 같은 비밀번호로 처리한다(인증서 비밀번호가 같음)."""
+    user_id, password = credentials.load()
+    print("STEP 로그인: 전용 Chrome 연결", flush=True)
+    with hometax_page() as page:
+        page.wait_for_load_state("domcontentloaded")
+        if is_logged_in(page):
+            return "이미 로그인되어 있습니다."
+        if _cert_password(page) is None:
+            print("STEP 로그인: 아이디 로그인", flush=True)
+            _open_id_login(page, user_id, password)
+        # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
+        # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않는다.
+        alerts: list[bool] = []
+        page.on("dialog", lambda d: (alerts.append(True), d.dismiss()))
+        notices: list[str] = []
+        for attempt in range(3):
+            state = _wait_logged_in_or_cert(page, notices=notices)
+            if alerts:
+                return "로그인 중 확인되지 않은 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 자동 재시도하지 않습니다."
+            if state == "notice":
+                return _notice_message(notices)
+            if state != "cert":
+                break
+            print(f"STEP 로그인: 인증서 서명 {attempt + 1}", flush=True)
+            _sign(page, password)
+            _wait_cert_closed(page)
+            if alerts:
+                return "인증 중 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다."
+        print("STEP 로그인: 완료 확인", flush=True)
+        state = _wait_logged_in_or_cert(page, notices=notices)
+        if state == "notice":
+            return _notice_message(notices)
+        if state != "in":
+            return "로그인 완료를 확인하지 못했습니다. 전용 Chrome 창의 안내(추가 인증·팝업)를 확인하세요."
+        popups.handle(page)  # 세무대리인 전용 화면 → 확인, 화면축소 → 취소
+        return "로그인했습니다."
+
+
+def _wait_cert_closed(page, timeout: float = 10.0) -> None:
+    """확인을 누른 인증서 창이 닫히거나 칸이 비워질 때까지 기다린다(같은 창에 두 번 넣지 않게)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        field = _cert_password(page)
+        if field is None or not field.input_value():
+            time.sleep(1.0)
+            return
+        time.sleep(0.3)
+
+
+def sign() -> str:
+    """지금 떠 있는 인증서 선택창(제출 전자서명 등)에 저장된 비밀번호를 넣고 확인을 누른다."""
+    _, password = credentials.load()
+    with hometax_page() as page:
+        _sign(page, password)
+        return "인증서 서명 확인을 눌렀습니다."
+
+
+def main(argv: list[str]) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    if len(argv) >= 2 and argv[0] == "save":
+        masked = credentials.save_from_file(Path(argv[1]))
+        print(f"저장했습니다: 아이디 {masked} → {credentials.STORE}")
+        return 0
+    if argv[:1] == ["login"]:
+        with runlog.recording("login"):
+            try:
+                print(login())
+            except Exception:
+                runlog.exception()
+                raise
+        return 0
+    if argv[:1] == ["sign"]:
+        print(sign())
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

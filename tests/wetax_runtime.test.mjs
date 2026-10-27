@@ -1,0 +1,197 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { validationRows, assertPending, assertNotSubmitted, classifyResult, VALIDATION_PATH, RESULT_PATH } from "../wetax/workflow.mjs";
+import { run } from "../wetax/runtime.mjs";
+
+const valid = () => ({title:"신고서식 검증이 완료되었습니다.", submitVisible:true, errorVisible:false,
+  rows:[["1", "가상시", "가상인", "2026", "2026-11-30", "1,000"]], marker:"", pathname:VALIDATION_PATH});
+
+test("검증 오류·빈 목록·여러 건·구조 변경은 제출 목록으로 쓰지 않는다", () => {
+  assert.equal(validationRows(valid())[0].payable, 1000);
+  for (const change of [{title:"신고서식 검증결과 오류가 발생했습니다."}, {rows:[]},
+    {rows:[valid().rows[0],valid().rows[0]]}, {submitVisible:false}, {errorVisible:true},
+    {rows:[["1", "가상시", "가상인", "2026", "2026-11-30", "미확인"]]}]) {
+    assert.throws(() => validationRows({...valid(),...change}));
+  }
+});
+
+test("파일·행·검증 표식·경로·상태가 바뀌면 제출을 거부한다", () => {
+  const state={status:"validated",sha256:"hash",marker:"marker",rows:validationRows(valid())};
+  const current={sha256:"hash",marker:"marker",rows:state.rows,pathname:VALIDATION_PATH};
+  assertPending(state,current);
+  for (const change of [{sha256:"other"}, {marker:""}, {rows:[]}, {pathname:RESULT_PATH}]) {
+    assert.throws(() => assertPending(state,{...current,...change}));
+  }
+  assert.throws(() => assertPending({...state,status:"submitting"},current));
+});
+
+test("제출 시작·결과 불명·접수 완료 파일은 자동 재제출하지 않는다", () => {
+  for (const status of ["submitting","submission_unknown","submitted"]) {
+    assert.throws(() => assertNotSubmitted({hash:{status}},"hash"));
+  }
+  assertNotSubmitted({},"hash");
+});
+
+test("결과 페이지 경로·완료 문구·실제 번호가 모두 있어야 성공 후보로 분류한다", () => {
+  for (const text of ["제출결과조회", "제출 완료 접수번호", "접수번호 123456789012", "신고 실패 접수번호 123456789012"]) {
+    assert.equal(classifyResult(RESULT_PATH,text),"submission_unknown");
+  }
+  assert.equal(classifyResult(VALIDATION_PATH,"제출 완료 접수번호 123456789012"),"submission_unknown");
+  assert.equal(classifyResult(RESULT_PATH,"제출 완료 접수번호 123456789012"),"submitted");
+});
+
+test("접수번호 없는 실제 완료 화면은 제출한 행이 보여야 완료로 본다", () => {
+  const rows=[{jurisdiction:"가상시",name:"가상인",year:"2026",due_date:"2027-03-02",payable:2323220}];
+  const done="양도소득분 회계파일신고가 정상적으로 완료되었습니다.\n1\t가상시\t가상인\t2026\t2027-03-02\t2,323,220\n신고내역";
+  assert.equal(classifyResult(RESULT_PATH,done,rows),"submitted");
+  assert.equal(classifyResult(RESULT_PATH,done.replace("가상인","다른인"),rows),"submission_unknown");
+  assert.equal(classifyResult(RESULT_PATH,done.replace("2,323,220","1,000"),rows),"submission_unknown");
+  assert.equal(classifyResult(RESULT_PATH,done,[]),"submission_unknown");
+});
+
+async function fixture(t, options={}) {
+  const dir=await mkdtemp(join(tmpdir(),"wetax-test-"));
+  t.after(async()=>{await rm(dir,{recursive:true,force:true}); delete globalThis.taskSpace; delete globalThis.takeOverTaskSpace;});
+  const filing=join(dir,"가상.Y13");
+  const raw=Buffer.from("synthetic-file");
+  await writeFile(filing,raw);
+  const config={action:"prepare",filing,sha256:createHash("sha256").update(raw).digest("hex"),
+    state_file:join(dir,"state.json"),cancel_file:join(dir,"cancel"),space_name:"unit-test"};
+  const calls=[];
+  const screen=valid();
+  const page={label:"p1",
+    async url(){return "https://www.wetax.go.kr/etr/lit/b0703/B070301M11.do";},
+    async goto(url){calls.push(["goto",url]);}, async waitForSelector(){}, async waitForFunction(){},
+    async waitForURL(){}, async waitForLoadState(){},
+    async setInputFiles(selector,files){calls.push(["upload",files]);},
+    async click(selector){
+      calls.push(["click",selector]);
+      if (selector==="#btnSend") {
+        if (options.onSubmitClick) await options.onSubmitClick(config);
+        return {dialog:{message: options.dialog ?? "제출하시겠습니까?"}};
+      }
+      return {};
+    },
+    async info(){return {};}, async acceptDialog(){calls.push(["accept"]);},
+    async evaluate(fn,arg){
+      const source=fn.toString();
+      if (source.includes('e.textContent.trim() === "로그아웃"')) return options.loggedIn ?? true;
+      if (source.includes('querySelectorAll("h1,h2')) return null;
+      if (source.includes('dataset.yangdoseoksaValidation = value')) {screen.marker=arg;return;}
+      if (source.includes('body:document.body.innerText')) return {pathname:RESULT_PATH,body:options.result ?? "제출결과조회"};
+      return {...screen,...options.view};
+    },
+  };
+  const task={spaceId:42,page(){return page;},async handOff(){calls.push(["handoff"]);}};
+  globalThis.taskSpace=async()=>task;
+  globalThis.takeOverTaskSpace=async()=>{calls.push(["takeover"]);return task;};
+  return {dir,config,calls,screen};
+}
+
+test("prepare는 업로드·검증만 하고 제출 버튼을 누르지 않는다", async t => {
+  const {config,calls}=await fixture(t);
+  await run(config);
+  assert(calls.some(c=>c[0]==="upload"));
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.status,"validated");
+  assert.equal(state.sha256,config.sha256);
+  assert(state.marker);
+  await assert.rejects(access(config.state_file+".lock"));
+});
+
+test("로그인 필요 시 조작권을 넘기고 파일을 올리지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{loggedIn:false});
+  await run(config);
+  assert(calls.some(c=>c[0]==="handoff"));
+  assert(!calls.some(c=>c[0]==="upload"));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).handed_off,true);
+});
+
+test("검증 오류에서는 제출하지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{view:{title:"신고서식 검증결과 오류가 발생했습니다."}});
+  await run({...config,action:"run"});
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+});
+
+test("제출 확인창이 다르면 승인하지 않고 재시작 때 재제출도 막는다",async t=>{
+  const {config,calls}=await fixture(t,{dialog:"다른 알림"});
+  await run({...config,action:"run"});
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.history[config.sha256].status,"submitting");
+  assert(!calls.some(c=>c[0]==="accept"));
+  const previous=calls.length;
+  await run({...config,action:"run"});
+  assert.equal(calls.length,previous);
+});
+
+test("제출 확인창에서 파일이 바뀌면 승인하지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{onSubmitClick:async c=>writeFile(c.filing,"changed")});
+  await run({...config,action:"run"});
+  assert(!calls.some(c=>c[0]==="accept"));
+});
+
+test("결과 미확인은 성공으로 바꾸지 않고 중복 실행을 막는다",async t=>{
+  const {config,calls}=await fixture(t);
+  await run({...config,action:"run"});
+  assert(calls.some(c=>c[0]==="accept"));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.status,"submission_unknown");
+  assert.equal(state.history[config.sha256].status,"submission_unknown");
+});
+
+test("취소 요청 후에는 브라우저에 쓰지 않는다",async t=>{
+  const {config,calls}=await fixture(t);
+  await writeFile(config.cancel_file,"");
+  await run(config);
+  assert.equal(calls.length,0);
+});
+
+test("검증 완료 화면에서 새로고침하면 이전 검증으로 제출하지 않는다",async t=>{
+  const {config,calls,screen}=await fixture(t);
+  await run(config);
+  screen.marker="";
+  await run({...config,action:"submit"});
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+});
+
+test("완료 문구·번호가 있으면 결과를 기록하고 동일 파일 재제출을 차단한다",async t=>{
+  const {config,calls}=await fixture(t,{result:"제출 완료 접수번호 123456789012"});
+  await run({...config,action:"run"});
+  assert(calls.some(c=>c[0]==="accept"));
+  assert(calls.some(c=>c[0]==="handoff"));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.status,"submitted");
+  const count=calls.length;
+  await run({...config,action:"run"});
+  assert.equal(calls.length,count);
+});
+
+test("다른 실행의 잠금이 있으면 브라우저에 접근하지 않는다",async t=>{
+  const {config,calls}=await fixture(t);
+  await writeFile(config.state_file+".lock", "other-owner");
+  await run(config);
+  assert.equal(calls.length,0);
+  assert.equal(await readFile(config.state_file+".lock","utf8"),"other-owner");
+});
+
+test("제출 확인창이 열린 뒤 취소되면 승인하지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{onSubmitClick:async c=>writeFile(c.cancel_file,"")});
+  await run({...config,action:"run"});
+  assert(!calls.some(c=>c[0]==="accept"));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+});
+
+test("로그인 인계 뒤 사용자 명시적 이어가기에서만 조작권을 이어받는다",async t=>{
+  const options={loggedIn:false};
+  const {config,calls}=await fixture(t,options);
+  await run(config);
+  options.loggedIn=true;
+  await run({...config,resume_login:true});
+  assert.equal(calls.filter(c=>c[0]==="takeover").length,1);
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).status,"validated");
+});

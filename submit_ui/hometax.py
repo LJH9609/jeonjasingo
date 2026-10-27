@@ -1,0 +1,270 @@
+"""홈택스 신고 창(양도소득세·증여세·상속세): 「신고 진행」 한 번으로 로그인·검증·제출·접수증·파일명 변경까지(결정 0011).
+
+브라우저 조작은 `hometax` 패키지가 맡고, 이 창은 그 명령을 별도 프로세스로 돌려 결과만 읽는다.
+Playwright·pywin32가 앱 전용 가상환경에 없어 시스템 Python(`py`)으로 실행한다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QPushButton, QVBoxLayout,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def downloads_dir() -> Path:
+    """접수증·납부서 기본 저장 폴더: Windows 「다운로드」(옮겨 두었으면 그 위치). 못 찾으면 홈 폴더 아래 Downloads."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+            value, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
+        return Path(os.path.expandvars(value))
+    except (OSError, ImportError):
+        return Path.home() / "Downloads"
+
+
+_PYTHON: list[str] = []
+
+
+def python_command() -> list[str]:
+    """Playwright가 있는 시스템 Python 실행 파일. `py` 런처를 거치면 취소할 때 런처만 끝나고
+    실제 Python이 남으므로 실행 파일 경로를 한 번 알아내 직접 실행한다. -u는 기록을 바로 보이게 한다."""
+    if not _PYTHON:
+        launcher = shutil.which("py")
+        found = ""
+        if launcher:
+            try:
+                found = subprocess.run([launcher, "-3", "-c", "import sys; print(sys.executable)"],
+                                       capture_output=True, text=True, timeout=20).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                found = ""
+        _PYTHON.extend([found or sys.executable, "-u"])
+    return list(_PYTHON)
+
+
+def parse_result(output: str) -> tuple[dict | None, str]:
+    """명령 출력에서 마지막 `RESULT {json}` 또는 `ERROR 사유`를 꺼낸다."""
+    result, error = None, ""
+    for line in output.splitlines():
+        if line.startswith("RESULT "):
+            result = json.loads(line[7:])
+        elif line.startswith("ERROR "):
+            error = line[6:]
+    return result, error
+
+
+class HometaxDialog(QDialog):
+    """「신고 진행」 하나로 로그인·업로드·검증·제출·접수증 저장까지 한다."""
+
+    def __init__(self, tax: str = "증여세", parent=None):
+        super().__init__(parent)
+        self.tax = tax
+        self.setWindowTitle(f"홈택스 신고 ({tax} 파일변환)")
+        self.setMinimumWidth(620)
+        self.rows: list[dict] = []
+        self.process: QProcess | None = None
+        self.step = ""
+        self.output = ""
+        self.cancelled = False
+
+        layout = QVBoxLayout(self)
+        pick = QHBoxLayout()
+        self.path = QLineEdit()
+        self.path.setPlaceholderText("신고 파일(.01)")
+        browse = QPushButton("찾아보기")
+        browse.clicked.connect(self.browse)
+        pick.addWidget(self.path, 1)
+        pick.addWidget(browse)
+        layout.addLayout(pick)
+        out_row = QHBoxLayout()
+        out_row.addWidget(QLabel("저장 폴더"))
+        self.out_dir = QLineEdit(str(downloads_dir()))
+        self.out_dir.setPlaceholderText("접수증·납부서를 저장할 폴더")
+        out_browse = QPushButton("폴더 선택")
+        out_browse.clicked.connect(self.browse_out_dir)
+        out_row.addWidget(self.out_dir, 1)
+        out_row.addWidget(out_browse)
+        layout.addLayout(out_row)
+
+        self.summary = QLabel("신고 파일을 고르고 「신고 진행」을 누르세요. 로그인부터 접수증·납부서 저장과 "
+                              "파일명 변경까지 확인 없이 한 번에 진행합니다. 접수증·납부서는 위 저장 폴더에 둡니다.")
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+
+        buttons = QHBoxLayout()
+        self.start_button = QPushButton("신고 진행")
+        self.start_button.setStyleSheet("background:#1f5fa8;color:white;padding:3px 14px;")
+        self.cancel_button = QPushButton("취소")
+        self.cancel_button.setEnabled(False)
+        self.close_button = QPushButton("닫기")
+        self.start_button.clicked.connect(self.start)
+        self.cancel_button.clicked.connect(self.cancel)
+        self.close_button.clicked.connect(self.reject)
+        buttons.addWidget(self.start_button)
+        buttons.addWidget(self.cancel_button)
+        buttons.addStretch()
+        buttons.addWidget(self.close_button)
+        layout.addLayout(buttons)
+
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(180)
+        layout.addWidget(self.log, 1)
+
+    def filing(self) -> Path | None:
+        text = self.path.text().strip().strip('"')
+        return Path(text) if text and Path(text).is_file() else None
+
+    def browse(self):
+        start = str(Path.home() / "Desktop")
+        name, _ = QFileDialog.getOpenFileName(self, "신고 파일 선택", start, "신고 파일 (*.01);;모든 파일 (*)")
+        if name:
+            self.path.setText(name)
+
+    def output_dir(self) -> Path:
+        text = self.out_dir.text().strip().strip('"')
+        return Path(text) if text else downloads_dir()
+
+    def browse_out_dir(self):
+        name = QFileDialog.getExistingDirectory(self, "저장 폴더 선택", str(self.output_dir()))
+        if name:
+            self.out_dir.setText(name)
+
+    def set_busy(self, busy: bool):
+        self.start_button.setEnabled(not busy)
+        self.cancel_button.setEnabled(busy)
+        self.path.setEnabled(not busy)
+        self.out_dir.setEnabled(not busy)
+
+    def run(self, step: str, *args: str):
+        command = python_command() + list(args)
+        self.step = step
+        self.log.appendPlainText(f"▶ {step}")
+        process = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONIOENCODING", "utf-8")
+        process.setProcessEnvironment(env)
+        process.setWorkingDirectory(str(ROOT))
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self.read_output)
+        process.finished.connect(self.process_finished)
+        process.errorOccurred.connect(self.process_error)
+        self.output = ""
+        self.cancelled = False
+        self.process = process
+        self.set_busy(True)
+        process.start(command[0], command[1:])
+        process.closeWriteChannel()
+
+    def read_output(self):
+        text = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        self.output += text
+        shown = "\n".join(line for line in text.splitlines() if not line.startswith("RESULT "))
+        if shown.strip():
+            self.log.appendPlainText(shown.rstrip())
+
+    def process_finished(self, code, _status):
+        self.set_busy(False)
+        if self.cancelled:
+            submitted = "STEP 제출" in self.output
+            self.log.appendPlainText("■ 취소했습니다." + (
+                " 제출 버튼을 누른 뒤라 접수됐을 수 있습니다. 홈택스 신고내역 조회에서 확인하세요." if submitted else ""))
+            return
+        try:
+            result, error = parse_result(self.output)
+        except (ValueError, TypeError):
+            result, error = None, "실행 결과를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하세요."
+        if code or error or result is None:
+            self.log.appendPlainText(f"✖ {self.step} 실패" + (f": {error}" if error else ""))
+            number = re.search(r"접수번호: (\S+)", self.output)
+            if number:
+                self.log.appendPlainText(f"■ 신고는 접수됐습니다(접수번호 {number[1]}). 접수증·납부서만 다시 받으려면 "
+                                         f"py -m hometax.conversion receipt {number[1]} <저장폴더> {self.tax} 를 실행하세요.")
+            return
+        if not isinstance(result, dict) or not result.get("receipt_no") or not result.get("receipt"):
+            self.log.appendPlainText("✖ 접수번호·접수증 경로를 확인하지 못했습니다. 홈택스 신고내역에서 확인하세요.")
+            return
+        self.log.appendPlainText(f"✔ {self.step} 완료")
+        receipt = Path(result["receipt"])
+        lines = [f"접수 완료 · 접수번호 {result['receipt_no']}", f"접수증: {receipt}"]
+        if "payment" in result:
+            lines.append(f"납부서: {result['payment']}")
+        if "payment_error" in result:
+            lines.append(f"※ {result['payment_error']} 홈택스 신고내역 조회에서 직접 받으세요.")
+        self.summary.setText("\n".join(lines))
+        if receipt.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(receipt.parent)))
+        else:
+            self.log.appendPlainText("■ 접수증 파일의 저장을 확인하지 못했습니다. 재신고하지 말고 접수증만 다시 받으세요.")
+
+    def process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.set_busy(False)
+            self.log.appendPlainText("✖ 신고 실행 도구를 시작하지 못했습니다. Python 실행 환경을 확인하세요.")
+
+    def start(self):
+        """로그인 → 업로드·검증 → 제출 → 접수증(·납부서) → 파일명 변경을 한 프로세스로 끝까지 한다."""
+        filing = self.filing()
+        if filing is None:
+            QMessageBox.information(self, "홈택스 신고", "신고 파일을 선택하세요.")
+            return
+        out_dir = self.output_dir()
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "홈택스 신고", f"저장 폴더를 만들 수 없습니다: {exc}")
+            return
+        self.run("신고", "-m", "hometax.conversion", "run", self.tax, str(filing), str(out_dir))
+
+    def cancel(self):
+        if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
+            return
+        self.cancelled = True
+        self.process.kill()
+
+    def reject(self):
+        if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.information(self, "홈택스 신고", "진행 중입니다. 멈추려면 「취소」를 누르세요.")
+            return
+        super().reject()
+
+
+TAXES = ("양도소득세", "증여세", "상속세")
+
+
+def choose_tax(parent) -> str:
+    """세목을 고르게 한다. 취소하면 빈 문자열."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("홈택스 신고")
+    box.setText("신고할 세목을 고르세요.")
+    buttons = {box.addButton(tax, QMessageBox.ButtonRole.AcceptRole): tax for tax in TAXES}
+    box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    return buttons.get(box.clickedButton(), "")
+
+
+def open_hometax_dialog(window, tax: str = ""):
+    tax = tax or choose_tax(window)
+    if not tax:
+        return None
+    dialogs = window.__dict__.setdefault("hometax_dialogs", {})
+    dialog = dialogs.get(tax)
+    if dialog is None:
+        dialog = dialogs[tax] = HometaxDialog(tax, window)
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
+    return dialog

@@ -1,0 +1,164 @@
+// Ego Lite의 공개 Page API로만 조작한다. 인증정보·쿠키·사이트 내부 API를 사용하지 않는다.
+import { UPLOAD_URL, VALIDATION_PATH, RESULT_PATH, validationRows, assertPending, assertNotSubmitted, classifyResult } from "./workflow.mjs";
+const fs = await import("node:fs/promises");
+const crypto = await import("node:crypto");
+const path = await import("node:path");
+
+async function load(file) {
+  try { return JSON.parse(await fs.readFile(file, "utf8")); }
+  catch (error) { if (error.code === "ENOENT") return {}; throw error; }
+}
+async function save(file, state) {
+  const temp = file + "." + crypto.randomUUID() + ".tmp";
+  await fs.writeFile(temp, JSON.stringify(state), { encoding: "utf8", flag: "wx" });
+  await fs.rename(temp, file);
+}
+async function cancelled(config) {
+  try { await fs.access(config.cancel_file); }
+  catch (error) { if (error.code === "ENOENT") return; throw error; }
+  throw new Error("취소했습니다. 제출 이후라면 위택스 신고내역에서 접수 여부를 확인하세요.");
+}
+async function fileHash(config) {
+  if (path.extname(config.filing).toUpperCase() !== ".Y13") throw new Error("위택스 양도소득분은 .Y13 파일을 선택하세요.");
+  const bytes = await fs.readFile(config.filing);
+  const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+  if (digest !== config.sha256) throw new Error("원본 신고 파일이 변경되었습니다. 다시 선택하고 검증하세요.");
+  return digest;
+}
+async function view(page) {
+  return page.evaluate(() => {
+    const visible = e => !!e?.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
+    return {
+      title: document.querySelector("#titleMsg")?.textContent?.trim() || "",
+      submitVisible: visible(document.querySelector("#btnSend")),
+      errorVisible: visible(document.querySelector("#div_errList")),
+      rows: [...document.querySelectorAll("#tbl_dclrList tbody tr")].map(tr => [...tr.querySelectorAll("td")].map(td => td.textContent.trim())),
+      marker: document.documentElement.dataset.yangdoseoksaValidation || "",
+      pathname: location.pathname,
+    };
+  });
+}
+async function dismissKeyboardNotice(page, config) {
+  const selector = await page.evaluate(() => {
+    for (const heading of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+      if (!heading.textContent.includes("키보드보안") || !heading.getClientRects().length) continue;
+      let parent = heading.parentElement;
+      for (let i = 0; parent && i < 5; i++, parent = parent.parentElement) {
+        const close = [...parent.querySelectorAll("a.btn-close")].find(e => e.textContent.trim() === "닫기" && e.getClientRects().length);
+        if (close) { close.dataset.yangdoseoksaKeyboardClose = "true"; return '[data-yangdoseoksa-keyboard-close="true"]'; }
+      }
+    }
+    return null;
+  });
+  if (selector) { await cancelled(config); await page.click(selector); }
+}
+
+export async function run(config, emit = message => console.log(message), driver = null) {
+  let lock;
+  let state;
+  let task;
+  try {
+    if (!["open", "prepare", "run", "submit"].includes(config.action)) throw new Error("지원하지 않는 위택스 작업입니다.");
+    await fs.mkdir(path.dirname(config.state_file), { recursive: true });
+    lock = await fs.open(config.state_file + ".lock", "wx");
+    state = await load(config.state_file);
+    if (config.action !== "open") {
+      await fileHash(config);
+      assertNotSubmitted(state.history, config.sha256);
+    }
+    const spaceId = state.space_id ?? config.space_id;
+    task = driver ? await driver.connect(config, state) :
+      spaceId ? (config.resume_login && state.handed_off ? await takeOverTaskSpace(spaceId) : await taskSpace(spaceId)) : await taskSpace(config.space_name);
+    const page = task.page(state.page ?? "p1");
+    state.space_id = task.spaceId;
+    state.page = page.label;
+    state.handed_off = false;
+    await cancelled(config);
+    if (config.action === "open") await page.goto("https://www.wetax.go.kr/login.do");
+    else if (!(await page.url()).startsWith("https://www.wetax.go.kr/")) await page.goto(UPLOAD_URL);
+    await page.waitForFunction(() => [...document.querySelectorAll("a,button")].some(e =>
+      ["로그인", "로그아웃"].includes(e.textContent.trim()) && e.getClientRects().length), undefined, {timeout:30000});
+    let loggedIn = await page.evaluate(() => [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === "로그아웃" && e.getClientRects().length));
+    if (!loggedIn && config.action !== "open" && driver?.login) {
+      await cancelled(config);
+      await driver.login(config);
+      loggedIn = await page.evaluate(() => [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === "로그아웃" && e.getClientRects().length));
+      if (!loggedIn) throw new Error("Chrome 위택스 자동 로그인 완료를 확인하지 못했습니다.");
+    }
+    if (config.action === "open" || !loggedIn) {
+      if (config.action !== "open") await page.goto("https://www.wetax.go.kr/login.do");
+      state.status = "login_required";
+      state.handed_off = true;
+      await save(config.state_file, state);
+      await task.handOff();
+      emit("RESULT " + JSON.stringify({status: "login_required", space_id: task.spaceId}));
+      return;
+    }
+    if (config.action !== "submit") {
+      emit("STEP 위택스 양도소득분 회계파일신고");
+      await page.goto(UPLOAD_URL);
+      await page.waitForSelector('input[type="file"]', { timeout: 30000 });
+      await dismissKeyboardNotice(page, config);
+      await cancelled(config);
+      await fileHash(config);
+      await page.setInputFiles('input[type="file"]', [config.filing]);
+      await cancelled(config);
+      emit("STEP 서식검증");
+      await page.click('text="다음"');
+      await page.waitForURL("**" + VALIDATION_PATH, { timeout: 30000 });
+      await page.waitForFunction(() => /완료|오류/.test(document.querySelector("#titleMsg")?.textContent || ""), undefined, { timeout: 120000 });
+      await dismissKeyboardNotice(page, config);
+      await cancelled(config);
+      const rows = validationRows(await view(page));
+      const marker = crypto.randomUUID();
+      await page.evaluate(value => { document.documentElement.dataset.yangdoseoksaValidation = value; }, marker);
+      Object.assign(state, {status: "validated", sha256: config.sha256, marker, rows, filing: config.filing});
+      await save(config.state_file, state);
+      emit("STEP 검증완료");
+      if (config.action === "prepare") {
+        emit("RESULT " + JSON.stringify({status: "validated", rows, space_id: task.spaceId}));
+        return;
+      }
+    }
+    const current = await view(page);
+    const rows = validationRows(current);
+    assertPending(state, {...current, rows, sha256: await fileHash(config)});
+    await cancelled(config);
+    state.history ??= {};
+    state.status = "submitting";
+    state.history[config.sha256] = {status: "submitting", at: new Date().toISOString()};
+    await save(config.state_file, state);
+    emit("STEP 제출");
+    const receipt = await page.click("#btnSend");
+    const info = await page.info();
+    const dialog = receipt?.dialog ?? info.dialog;
+    if (!dialog || dialog.message !== "제출하시겠습니까?") throw new Error("제출 확인창을 확인하지 못했습니다. 화면에서 접수 여부를 확인하세요.");
+    await cancelled(config);
+    await fileHash(config);
+    await page.acceptDialog();
+    await page.waitForURL("**" + RESULT_PATH, { timeout: 60000 });
+    await page.waitForLoadState();
+    // 결과 표는 뒤늦게 그려진다(2026-10-23 실측). 완료·실패 문구가 보일 때까지 기다리되, 못 보면 불명으로 남긴다.
+    try {
+      await page.waitForFunction(([name, amount]) => {
+        const text = document.body.innerText;
+        return /정상적으로\s*완료/.test(text) && text.includes(name) && text.includes(amount);
+      }, [rows[0].name, rows[0].payable.toLocaleString("en-US")], { timeout: 30000 });
+    } catch {}
+    const result = await page.evaluate(() => ({pathname:location.pathname, body:document.body.innerText}));
+    const status = classifyResult(result.pathname, result.body, rows);
+    state.status = status;
+    state.handed_off = true;
+    // 납부서는 부과처리(가상계좌) 뒤에 신고내역에서 받는다. 행을 찾을 성명·금액·납기를 남긴다.
+    state.history[config.sha256] = {status, at:new Date().toISOString(), rows};
+    await save(config.state_file, state);
+    const out = {status, rows, space_id: task.spaceId, message: status === "submitted" ? "위택스 제출 결과 화면을 확인했습니다." : "접수 완료를 확정하지 못했습니다. 위택스 제출결과조회에서 확인하세요. 재제출하지 않습니다."};
+    await task.handOff();
+    emit("RESULT " + JSON.stringify(out));
+  } catch (error) {
+    if (error.code === "EEXIST") emit("ERROR 다른 위택스 작업이 진행 중이거나 이전 작업이 중단되었습니다. 기존 작업의 종료와 접수 여부를 확인하세요.");
+    else emit("ERROR " + error.message);
+  } finally {
+    if (lock) { await lock.close(); await fs.unlink(config.state_file + ".lock"); }
+  }
+}

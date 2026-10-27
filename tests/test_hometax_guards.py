@@ -1,0 +1,369 @@
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from hometax import conversion
+from hometax import checkpoint
+
+
+def test_wetax_file_cannot_be_uploaded_as_hometax_even_with_same_form_code(tmp_path):
+    filing = tmp_path / "local.Y13"
+    filing.write_bytes(b"01C116300" + b" " * 200)
+    with pytest.raises(RuntimeError, match=".01"):
+        conversion.check_file("양도소득세", filing)
+
+
+def test_old_validation_does_not_become_new_just_because_time_passed(monkeypatch):
+    filing = Path("synthetic.01")
+    text = f"{filing.name} [내용검증하기]가 완료 되었습니다"
+    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
+    monkeypatch.setattr(conversion, "_confirm_notice", lambda *args: False)
+
+    class Page:
+        def locator(self, selector):
+            return self
+
+        def inner_text(self):
+            return text
+
+    assert not conversion._validation_finished(Page(), filing, text, conversion.time.monotonic() - 100)
+
+
+def test_submit_requires_binding_to_a_verified_file_before_any_button_click(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    filing = tmp_path / "synthetic.01"
+    filing.write_bytes(b"01G101500")
+    clicks = []
+
+    class Page:
+        def get_by_text(self, *args, **kwargs):
+            return self
+
+        def filter(self, **kwargs):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def click(self, **kwargs):
+            clicks.append(True)
+            raise RuntimeError("UNSAFE_CLICK")
+
+    @contextmanager
+    def browser():
+        yield Page()
+
+    monkeypatch.setattr(conversion, "hometax_page", browser)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [conversion.Pending(
+        "가상인", "2026-10", "증여세", "미제출", 100, 10,
+    )])
+    with pytest.raises(RuntimeError, match="검증"):
+        conversion.submit(filing, tmp_path)
+    assert not clicks
+
+
+class BoundPage:
+    def __init__(self):
+        self.marker = ""
+        self.clicked = []
+
+    def evaluate(self, script, value=None):
+        if value is not None:
+            self.marker = value
+        return self.marker
+
+    def get_by_text(self, text, **kwargs):
+        self.selected = text
+        return self
+
+    def filter(self, **kwargs):
+        return self
+
+    @property
+    def last(self):
+        return self
+
+    def click(self, **kwargs):
+        self.clicked.append(self.selected)
+
+    def locator(self, selector):
+        return self
+
+    def inner_text(self):
+        return "접수 되었습니다. 123-2026-1-1234567890"
+
+
+def bind(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    filing = tmp_path / "synthetic.01"
+    filing.write_bytes(b"01G101500")
+    page = BoundPage()
+    row = conversion.Pending("가상인", "2026-10", "증여세", "미제출", 100, 10)
+    checkpoint.remember({}, checkpoint.digest(filing), row, page)
+
+    @contextmanager
+    def browser():
+        yield page
+
+    monkeypatch.setattr(conversion, "hometax_page", browser)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [row])
+    return filing, page, row
+
+
+def test_file_edit_or_page_refresh_invalidates_the_prior_validation(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+    page.marker = ""
+    with pytest.raises(RuntimeError, match="화면이 바뀌"):
+        conversion.submit(filing, tmp_path)
+    assert not page.clicked
+    filing.write_bytes(b"edited")
+    with pytest.raises(RuntimeError, match="검증 기록"):
+        conversion.submit(filing, tmp_path)
+    assert not page.clicked
+
+
+def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+
+    def failed_confirmation(*args):
+        state = checkpoint.read()
+        assert state["history"][checkpoint.digest(filing)]["status"] == "submitting"
+        raise RuntimeError("confirmation failed")
+
+    monkeypatch.setattr(conversion, "_confirm", failed_confirmation)
+    with pytest.raises(RuntimeError, match="confirmation failed"):
+        conversion.submit(filing, tmp_path)
+    assert len(page.clicked) == 1
+    with pytest.raises(RuntimeError, match="자동 재제출하지 않습니다"):
+        conversion.submit(filing, tmp_path)
+    assert len(page.clicked) == 1
+
+
+def test_receipt_number_is_recorded_before_saving_pdfs(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+    confirmed = []
+    monkeypatch.setattr(conversion, "_confirm", lambda page, text: confirmed.append(text))
+    monkeypatch.setattr(conversion, "_wait_receipt", lambda *args: None)
+    monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
+    monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])  # 양도세: 두 번째 확인 없음
+
+    def save(page, number, out, payment):
+        saved = checkpoint.read()["history"][checkpoint.digest(filing)]
+        assert saved == {"status": "submitted", "receipt_no": number}
+        raise RuntimeError("PDF failure")
+
+    monkeypatch.setattr(conversion, "_save_receipts", save)
+    with pytest.raises(RuntimeError, match="PDF failure"):
+        conversion.submit(filing, tmp_path)
+    assert confirmed == ["정상 변환된 신고서를 제출합니다"]
+    with pytest.raises(RuntimeError, match="자동 재제출하지 않습니다"):
+        conversion.submit(filing, tmp_path)
+
+
+def test_second_workflow_cannot_acquire_the_same_os_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    with checkpoint.locked():
+        with pytest.raises(RuntimeError, match="다른 홈택스"):
+            with checkpoint.locked():
+                pytest.fail("동시에 잠금을 획득하면 안 됨")
+    with checkpoint.locked():
+        pass
+
+
+def test_receipt_recovery_uses_the_selected_tax_menu(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    visited = []
+
+    class Page:
+        def goto(self, url):
+            visited.append(url)
+
+    @contextmanager
+    def browser():
+        yield Page()
+
+    monkeypatch.setattr(conversion, "hometax_page", browser)
+    monkeypatch.setattr(conversion.login_module, "is_logged_in", lambda page: True)
+    monkeypatch.setattr(conversion.popups, "handle", lambda page: None)
+    monkeypatch.setattr(conversion, "_save_receipts", lambda *args: {"receipt_no": "synthetic"})
+    conversion.fetch_receipts("synthetic", tmp_path, "양도소득세")
+    assert visited == [conversion.MENU_URL.format(code=conversion.TAXES["양도소득세"][0])]
+
+
+def test_receipt_download_never_overwrites_an_existing_file(tmp_path, monkeypatch):
+    target = tmp_path / "synthetic.pdf"
+    second = tmp_path / "synthetic (2).pdf"
+    target.write_bytes(b"user-original")
+    second.write_bytes(b"older-copy")
+
+    class Button:
+        def wait_for(self, **kwargs):
+            pass
+
+        def click(self, **kwargs):
+            pass
+
+        def nth(self, index):
+            return self
+
+        first = property(lambda self: self)
+
+        def get_attribute(self, name):
+            return "PDF 저장"
+
+    class Download:
+        def save_as(self, path):
+            path = Path(path)
+            assert not path.exists(), "기존 파일을 덮어쓰면 안 됨"
+            path.write_bytes(b"synthetic-download")
+
+        def delete(self):
+            pass
+
+    @contextmanager
+    def popup(value):
+        yield SimpleNamespace(value=value)
+
+    report = SimpleNamespace(
+        wait_for_load_state=lambda: None,
+        on=lambda *args: None,
+        locator=lambda *args: Button(),
+        expect_download=lambda **kwargs: popup(Download()),
+        close=lambda: None,
+    )
+    context = SimpleNamespace(pages=[], expect_page=lambda **kwargs: popup(report))
+    monkeypatch.setattr(conversion, "_report_ready", lambda report: True)
+    monkeypatch.setattr(conversion, "_open_report", lambda page, row, index, *rest: report)
+    row = SimpleNamespace(locator=lambda *args: Button())
+    saved = conversion._save_report(SimpleNamespace(context=context), row, 0, target)
+    assert saved.name == "synthetic (3).pdf"
+    assert saved.read_bytes() == b"synthetic-download"
+    assert target.read_bytes() == b"user-original" and second.read_bytes() == b"older-copy"
+
+
+def test_renumbered_upload_name_counts_as_the_same_file_only():
+    filing = Path("증여_가상(가상)_20261001_G101500.01")
+    assert conversion._shows_file("증여_가상(가상)_20261001_G101500 (3).01", filing)
+    assert conversion._shows_file("증여_가상(가상)_20261001_G101500.01", filing)
+    assert not conversion._shows_file("증여_다른(가상)_20261001_G101500 (1).01", filing)
+    assert not conversion._shows_file("증여_가상(가상)_20261001_G101500 (x).01", filing)
+
+
+def test_late_rerun_notice_is_confirmed_and_old_result_is_not_taken_as_new(monkeypatch):
+    filing = Path("synthetic.01")
+    old = f"{filing.name} [내용검증하기]가 완료 되었습니다 이전"
+    state = {"body": old, "notice": True, "confirmed": 0}
+    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
+
+    def confirm(page, text):
+        if text == conversion.RERUN_NOTICE and state["notice"]:
+            state["notice"] = False
+            state["confirmed"] += 1
+            return True
+        return False
+
+    monkeypatch.setattr(conversion, "_confirm_notice", confirm)
+
+    class Page:
+        def locator(self, selector):
+            return self
+
+        def inner_text(self):
+            return state["body"]
+
+    observed = []
+    # 업로드로 본문이 바뀌어 시작 판정이 먼저 끝난 경우: before에는 업로드 전 같은 파일의 이전 결과가 있다.
+    assert not conversion._validation_finished(Page(), filing, old, 0, observed)
+    assert state["confirmed"] == 1
+    assert not conversion._validation_finished(Page(), filing, old, 0, observed)  # 아직 예전 결과
+    state["body"] = f"{filing.stem} (2){filing.suffix} [내용검증하기]가 완료 되었습니다 새 결과"
+    assert conversion._validation_finished(Page(), filing, old, 0, observed)
+
+
+@pytest.mark.parametrize("still_visible,expected", [(True, False), (False, True)])
+def test_redrawn_notice_click_fails_fast_and_polling_retries(monkeypatch, still_visible, expected):
+    from hometax import popups
+    calls = {"n": 0}
+
+    def messages(page):
+        calls["n"] += 1
+        return [conversion.RERUN_NOTICE] if calls["n"] == 1 or still_visible else []
+
+    class Box:
+        def filter(self, **kwargs):
+            return self
+
+        def locator(self, selector):
+            return self
+
+        last = first = property(lambda self: self)
+
+        def click(self, **kwargs):
+            assert kwargs.get("timeout", 30000) <= 5000  # 30초 기본 대기에 걸리지 않는다
+            raise TimeoutError("element was detached")
+
+    class Screen:
+        def locator(self, selector):
+            return Box()
+
+    monkeypatch.setattr(popups, "visible_messages", messages)
+    assert conversion._confirm_notice(Screen(), conversion.RERUN_NOTICE) is expected
+
+
+def test_transfer_payment_list_reports_how_many_slips(monkeypatch):
+    # 양도소득세 납부서 「보기」는 새 창 대신 화면 안 「납부서 목록」을 띄운다(2026-10-23 실측).
+    clicked = []
+    report = object()
+
+    class Element:
+        def __init__(self, name, count=1):
+            self.name, self._count = name, count
+
+        def nth(self, index):
+            return self
+
+        def click(self, **kwargs):
+            clicked.append(self.name)
+
+        def count(self):
+            return self._count
+
+        @property
+        def first(self):
+            return self
+
+    class Layer:
+        def locator(self, selector):
+            return Element("slip-first", 2) if "납부서" in selector else Element("close")
+
+    @contextmanager
+    def popup(**kwargs):
+        yield SimpleNamespace(value=report)
+
+    page = SimpleNamespace(context=SimpleNamespace(pages=[], expect_page=popup))
+    monkeypatch.setattr(conversion, "_payment_list", lambda page: Layer())
+    row = SimpleNamespace(locator=lambda selector: Element("view"))
+    info = {}
+    assert conversion._open_report(page, row, 1, 0, info) is report
+    assert clicked == ["view", "slip-first", "close"] and info == {"slips": 2}
+
+
+def test_installment_payment_slips_are_all_saved(tmp_path, monkeypatch):
+    # 분납이면 납부서 목록에 두 장이 있다(2026-10-23 사용자 지적). 두 장 모두 받는다.
+    calls = []
+
+    def save(page, row, index, target, slip=0, info=None):
+        calls.append((index, slip))
+        if info is not None:
+            info["slips"] = 2 if index == 1 else 1
+        target.write_bytes(b"pdf")
+        return target
+
+    monkeypatch.setattr(conversion, "_filing_history_row", lambda page, number: object())
+    monkeypatch.setattr(conversion, "_save_report", save)
+    saved = conversion._save_receipts(object(), "000-0000-0-000000", tmp_path, True)
+    assert calls == [(0, 0), (1, 0), (1, 1)]
+    assert set(saved) == {"receipt_no", "receipt", "payment", "payment_2"}

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+node_modules/
+*.log
+*.tmp
+~$*
+Thumbs.db
+# 로그인 평문 파일(login save의 원본). 암호문은 %LOCALAPPDATA%\yangdoseoksa\에 있다.
+*비밀번호*.txt
+# 실제 신고 파일·접수증
+*.01
+*.Y13
+*.y13
+*.pdf
