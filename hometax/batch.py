@@ -36,6 +36,8 @@ def classify(path: Path) -> Item:
         return Item(str(path), "wetax", "지방소득세")
     if path.suffix.lower() == ".01":
         form = path.read_bytes()[2:7].decode("ascii", "replace")
+        if not form.strip():
+            raise ValueError(f"{path.name}: 빈 파일이거나 서식코드가 없습니다.")
         if form in FORMS:
             return Item(str(path), "hometax", FORMS[form])
         raise ValueError(f"{path.name}: 서식코드 {form}는 지원하지 않는 홈택스 신고 파일입니다.")

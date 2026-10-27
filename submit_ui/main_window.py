@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .batch import open_batch_dialog
+from .batch import accept_file_drag, dropped_paths, open_batch_dialog
 from .hometax import open_hometax_dialog
 from .wetax import open_wetax_dialog
 
@@ -15,9 +16,16 @@ class MainWindow(QWidget):
         super().__init__()
         self.setWindowTitle("전자신고 (홈택스·위택스)")
         self.setMinimumWidth(360)
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("신고 파일을 홈택스·위택스에 제출하고 접수증·납부서를 받습니다.\n"
                                 "신고 파일은 양도석사에서 만듭니다."))
+        drop = QLabel("신고 파일(.01·.Y13)을 여기에 끌어다 놓으면\n"
+                      "양도·증여·상속·지방소득세를 구분해 일괄 신고 창에 넣습니다.\n"
+                      "(바로 제출하지 않습니다. 목록을 확인하고 「일괄 신고 진행」을 누르세요.)")
+        drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drop.setStyleSheet("border:2px dashed #8aa8cc;color:#33557a;padding:14px;")
+        layout.addWidget(drop)
         style = "background:#1f5fa8;color:white;padding:8px;font-weight:bold;"
         for text, tip, slot in [
             ("홈택스 신고", "양도소득세·증여세·상속세 신고 파일(.01)을 파일변환신고합니다.", lambda: self.open("hometax")),
@@ -44,11 +52,16 @@ class MainWindow(QWidget):
                 dialog.path.setText(str(files[0]))
         elif kind == "batch":
             dialog = open_batch_dialog(self)
-            known = {str(path) for path in dialog.paths()}
-            for path in files:
-                if str(path) not in known:
-                    known.add(str(path))
-                    dialog.files.addItem(str(path))
+            if files:
+                dialog.add_and_report(files)
         else:
             raise ValueError(kind)
         return dialog
+
+    def dragEnterEvent(self, event):
+        accept_file_drag(event)
+
+    def dropEvent(self, event):
+        """끌어다 놓은 파일은 일괄 신고 창으로 보낸다. 세목은 파일 내용(서식코드)으로 구분한다."""
+        event.acceptProposedAction()
+        self.open("batch", files=dropped_paths(event))

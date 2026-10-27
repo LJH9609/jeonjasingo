@@ -7,14 +7,25 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QUrl
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
-    QPushButton, QVBoxLayout,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from hometax.batch import classify
+
 from .hometax import ROOT, parse_result, python_command
+
+
+def dropped_paths(event) -> list[Path]:
+    return [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+
+
+def accept_file_drag(event):
+    if dropped_paths(event):
+        event.acceptProposedAction()
 
 STATUS = {"saved": "완료", "submitted": "제출됨·납부서 미수령", "unknown": "결과 확인 필요", "failed": "실패",
           "pending": "진행 안 됨"}
@@ -28,6 +39,7 @@ class BatchDialog(QDialog):
         self.process: QProcess | None = None
         self.output = ""
         self.cancelled = False
+        self.setAcceptDrops(True)
 
         layout = QVBoxLayout(self)
         self.files = QListWidget()
@@ -52,7 +64,8 @@ class BatchDialog(QDialog):
         out_row.addWidget(out_browse)
         layout.addLayout(out_row)
 
-        self.summary = QLabel("홈택스 .01과 위택스 .Y13 파일을 함께 고를 수 있습니다. 위택스를 먼저 제출하고, "
+        self.summary = QLabel("홈택스 .01과 위택스 .Y13 파일을 함께 고르거나 이 창에 끌어다 놓을 수 있습니다. "
+                              "세목(양도·증여·상속·지방소득세)은 파일 내용으로 구분합니다. 위택스를 먼저 제출하고, "
                               "가상계좌가 찍히는 동안 홈택스를 신고한 뒤 위택스 납부서를 받습니다. "
                               "검증을 통과하면 확인 없이 실제 제출합니다.")
         self.summary.setWordWrap(True)
@@ -79,15 +92,49 @@ class BatchDialog(QDialog):
         layout.addWidget(self.log, 1)
 
     def paths(self) -> list[Path]:
-        return [Path(self.files.item(i).text()) for i in range(self.files.count())]
+        items = [self.files.item(i) for i in range(self.files.count())]
+        return [Path(item.data(Qt.ItemDataRole.UserRole) or item.text()) for item in items]
+
+    def add_paths(self, paths: list[Path]) -> list[str]:
+        """파일 내용(서식코드)으로 세목을 구분해 목록에 넣는다. 구분하지 못한 파일은 넣지 않고 사유를 돌려준다.
+        신고 순서(위택스 먼저)는 `hometax.batch.plan`이 정하므로 여기서는 넣은 순서대로 둔다."""
+        known = {str(path) for path in self.paths()}
+        rejected = []
+        for path in paths:
+            if path.is_dir():
+                rejected.append(f"{path.name}: 폴더는 넣지 않습니다. 신고할 파일만 골라 넣으세요.")
+                continue
+            if str(path) in known:
+                continue
+            try:
+                tax = classify(path).tax
+            except (ValueError, OSError) as exc:
+                rejected.append(str(exc))
+                continue
+            item = QListWidgetItem(f"[{tax}]  {path}")
+            item.setData(Qt.ItemDataRole.UserRole, str(path))
+            self.files.addItem(item)
+            known.add(str(path))
+        return rejected
+
+    def add_and_report(self, paths: list[Path]):
+        rejected = self.add_paths(paths)
+        if rejected:
+            QMessageBox.information(self, "일괄 신고", "다음 파일은 넣지 않았습니다.\n\n" + "\n".join(rejected))
 
     def add_files(self):
         names, _ = QFileDialog.getOpenFileNames(self, "신고 파일 선택", str(Path.home() / "Desktop"),
                                                 "신고 파일 (*.01 *.Y13 *.y13);;모든 파일 (*)")
-        known = {str(path) for path in self.paths()}
-        for name in names:
-            if str(Path(name)) not in known:
-                self.files.addItem(str(Path(name)))
+        self.add_and_report([Path(name) for name in names])
+
+    def dragEnterEvent(self, event):
+        if not self.files.isEnabled():  # 진행 중에는 받지 않는다
+            return
+        accept_file_drag(event)
+
+    def dropEvent(self, event):
+        self.add_and_report(dropped_paths(event))
+        event.acceptProposedAction()
 
     def remove_files(self):
         for item in self.files.selectedItems():

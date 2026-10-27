@@ -1,8 +1,10 @@
-from submit_ui.main_window import MainWindow
-from submit_ui.qt_app import configure_application
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import main
+from submit_ui.main_window import MainWindow
+from submit_ui.qt_app import configure_application
 
 
 def _app():
@@ -11,11 +13,26 @@ def _app():
     return app
 
 
-def test_open_fills_the_file_of_each_dialog(tmp_path):
+def _filing(folder, name: str, head: bytes):
+    path = folder / name
+    path.write_bytes(head + b"0" * 40 + b"\r\n")
+    return path
+
+
+def _drop(widget, paths):
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+    event = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier)
+    widget.dropEvent(event)
+
+
+def test_open_fills_the_file_of_each_dialog(tmp_path, monkeypatch):
     _app()
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
     window = MainWindow()
-    filing = tmp_path / "증여_가상_20260914_G101500.01"
-    local = tmp_path / "지방소득세_가상.Y13"
+    filing = _filing(tmp_path, "증여_가상_20260914_G101500.01", b"01G101500")
+    local = _filing(tmp_path, "지방소득세_가상.Y13", b"")
     hometax = window.open("hometax", "증여세", [filing])
     assert hometax.tax == "증여세" and hometax.path.text() == str(filing)
     assert window.open("hometax", "증여세") is hometax  # 같은 세목은 같은 창
@@ -24,6 +41,33 @@ def test_open_fills_the_file_of_each_dialog(tmp_path):
     assert [str(p) for p in batch.paths()] == [str(local), str(filing)]
     for dialog in (hometax, window.wetax_dialog, batch):
         dialog.close()
+    window.close()
+
+
+def test_dropped_files_are_sorted_by_their_form_code_not_their_name(tmp_path, monkeypatch):
+    _app()
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda parent, title, text: told.append(text))
+    window = MainWindow()
+    # 파일 이름이 아니라 01 레코드 서식코드로 세목을 정한다.
+    transfer = _filing(tmp_path, "아무이름1.01", b"01C116300")
+    gift = _filing(tmp_path, "아무이름2.01", b"01G101500")
+    inherit = _filing(tmp_path, "아무이름3.01", b"01G101000")
+    local = _filing(tmp_path, "지방.Y13", b"")
+    empty = tmp_path / "빈파일.01"
+    empty.write_bytes(b"")
+    other = _filing(tmp_path, "모름.Y11", b"01C116300")
+    folder = tmp_path / "폴더"
+    folder.mkdir()
+    _drop(window, [transfer, gift, inherit, local, empty, other, folder])
+    batch = window.batch_dialog
+    assert [batch.files.item(i).text().split("]")[0] + "]" for i in range(batch.files.count())] == [
+        "[양도소득세]", "[증여세]", "[상속세]", "[지방소득세]"]
+    assert batch.paths() == [transfer, gift, inherit, local]
+    assert len(told) == 1 and all(name in told[0] for name in ("빈파일.01", "모름.Y11", "폴더"))
+    _drop(batch, [transfer, local])  # 일괄 신고 창에 다시 놓아도 겹치지 않는다
+    assert batch.paths() == [transfer, gift, inherit, local]
+    batch.close()
     window.close()
 
 
