@@ -33,6 +33,9 @@ def test_command_passes_all_files_and_optional_folder(dialog, tmp_path):
     assert "--out" not in command
     dialog.out_dir.setText(str(tmp_path / "out"))
     assert dialog.command()[-2:] == ["--out", str(tmp_path / "out")]
+    check = dialog.command(check=True)  # 검증만: 저장 폴더도 필요 없고 --check로만 실행한다
+    assert check[check.index("-m") + 1:check.index("-m") + 3] == ["hometax.batch", "--check"]
+    assert "--out" not in check
 
 
 def test_summary_lists_each_file_status(dialog, tmp_path):

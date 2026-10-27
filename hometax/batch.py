@@ -1,6 +1,7 @@
 """홈택스·위택스 신고 파일 여러 개를 한 번에 신고하고 접수증·납부서를 받는다.
 
 py -m hometax.batch <신고파일...> [--out 저장폴더] [--wait 분]
+py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
 
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
 5~10분) 홈택스 .01을 신고하고 접수증·납부서를 받는다 → 위택스 납부서를 받는다. 지방소득세는 신고서 없이
@@ -110,9 +111,38 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
     return items
 
 
+def check_command(item: Item) -> list[str]:
+    """검증만 할 때 부르는 명령. 두 사이트 모두 prepare(로그인·올리기·검증·미제출 목록)이며 제출하지 않는다."""
+    if item.site == "wetax":
+        return ["wetax.conversion", "prepare", item.path, "--browser", "chrome"]
+    return ["hometax.conversion", "prepare", item.tax, item.path]
+
+
+def check(paths: list[Path]) -> list[Item]:
+    """`--check`: 신고 직전(검증 통과·미제출 한 건)까지만 확인한다. 제출·납부서 명령은 부르지 않는다."""
+    items = plan(paths)
+    total = len(items)
+    for index, item in enumerate(items, 1):
+        site = "위택스" if item.site == "wetax" else "홈택스"
+        print(f"STEP [{index}/{total}] {site} {item.tax} 검증(제출 안 함): {Path(item.path).name}", flush=True)
+        code, result, error = _run(check_command(item))
+        rows = (result or {}).get("rows") or []
+        if code == 0 and len(rows) == 1:
+            item.status = "checked"
+            row = rows[0]
+            amount = row.get("payable")
+            item.message = f"{row.get('name', '')} 납부세액 {amount:,}원" if isinstance(amount, int) else ""
+            if row.get("note"):
+                item.message += f" ({row['note']})"
+        else:
+            item.status, item.message = "failed", error or f"{site} 검증을 마치지 못했습니다."
+        print(f"STEP [{index}/{total}] {item.status} {item.message}".rstrip(), flush=True)
+    return items
+
+
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    out_dir, wait = None, 20.0
+    out_dir, wait, check_only = None, 20.0, False
     paths: list[Path] = []
     rest = list(argv)
     while rest:
@@ -121,18 +151,22 @@ def main(argv: list[str]) -> int:
             out_dir = Path(rest.pop(0))
         elif arg == "--wait":
             wait = float(rest.pop(0))
+        elif arg == "--check":
+            check_only = True
         else:
             paths.append(Path(arg))
     if not paths:
         print(__doc__)
         return 2
     try:
-        items = run(paths, out_dir, wait)
+        items = check(paths) if check_only else run(paths, out_dir, wait)
     except (OSError, ValueError) as exc:
         print(f"ERROR {exc}")
         return 1
-    print("RESULT " + json.dumps({"items": [asdict(item) for item in items]}, ensure_ascii=False))
-    return 0 if all(item.status == "saved" for item in items) else 1
+    print("RESULT " + json.dumps({"items": [asdict(item) for item in items], "check": check_only},
+                                 ensure_ascii=False))
+    done = "checked" if check_only else "saved"
+    return 0 if all(item.status == done for item in items) else 1
 
 
 if __name__ == "__main__":

@@ -152,6 +152,20 @@ def test_pending_list_gives_up_when_busy_never_clears(monkeypatch):
     assert len(clicks) == 3
 
 
+
+def test_pending_list_stops_on_content_warning_dialog_without_pressing_it(monkeypatch):
+    # [취소]가 「그대로 제출」로 이어지는 확인 창이라 어느 버튼도 누르지 않는다(2026-10-27 실측).
+    clicks = []
+    page = Page()
+    page.get_by_text = lambda text, exact=False: SimpleClick(clicks)
+    warning = ("내용검증 결과, 오류는 아니지만 확인이 필요한 (경고/안내) 메시지가 있습니다. "
+               "그대로 신고서를 제출하려면 [취소] 버튼을 선택하세요.")
+    monkeypatch.setattr(conversion, "_all_text", lambda p: warning)
+    monkeypatch.setattr(conversion, "_confirm_notice", lambda p, text: pytest.fail("알림을 누르면 안 됨"))
+    with pytest.raises(RuntimeError, match="경고/안내"):
+        conversion._open_pending(page, timeout=1)
+    assert len(clicks) == 1  # 「제출하러 가기」 한 번뿐
+
 class SimpleClick:
     def __init__(self, clicks):
         self.clicks = clicks
@@ -198,6 +212,16 @@ def test_validation_finishes_only_after_progress_text_is_gone_and_the_result_is_
     assert not conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic())  # 같은 결과
     assert not conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic() - 11)
     assert conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic(), [True])
+
+
+def test_format_error_stops_at_once_instead_of_waiting_for_content_validation():
+    filing = Path("상속_가상_G101000.01")
+    failed = (f"{filing.name} [형식검증하기]가 완료 되었습니다. "
+              "내용검증이 가능한 자료가 존재하지 않습니다. 오류내용 확인 후 다시 변환하세요.")
+    with pytest.raises(RuntimeError, match="형식검증 오류"):
+        conversion._validation_finished(Page(body=failed), filing, "이전 화면", conversion.time.monotonic())
+    # 누르기 전부터 있던 예전 오류 결과는 새 결과가 아니므로 아직 기다린다
+    assert not conversion._validation_finished(Page(body=failed), filing, failed, conversion.time.monotonic())
 
 
 def test_receipt_wait_signs_a_certificate_window_without_asking(monkeypatch):

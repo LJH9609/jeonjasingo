@@ -159,6 +159,10 @@ def _frame_text(frame) -> str:
 BUSY_NOTICE = "형식검증이 진행중입니다"  # 검증이 돌고 있을 때 파일검증하기를 다시 누르면 뜬다(2026-10-21 실측)
 PROGRESS_TEXTS = ("검증 중입니다", "가 진행중입니다")  # 진행 모달 「변환파일 검증 중입니다」, 상태 줄 「[형식검증하기]가 진행중입니다」
 DONE_TEXT = "내용검증하기]가 완료"
+# 「제출하러 가기」 뒤 확인 창: [확인]은 경고 목록, [취소]는 그대로 제출로 이어진다고 적혀 있다. 어느 쪽도 누르지 않고
+# 멈춰 사람이 경고를 보게 한다(2026-10-27 양도소득세 부동산 예정신고 실측).
+CONTENT_WARNING_TEXT = "확인이 필요한 (경고/안내) 메시지가 있습니다"
+FORMAT_FAIL_TEXT = "내용검증이 가능한 자료가 존재하지 않습니다"  # 형식검증 오류 뒤(2026-10-27 실측)
 RERUN_NOTICE = "이미 검증이 완료된 자료"  # 같은 화면에 이전 검증 결과가 있으면 다시 할지 묻는다
 
 
@@ -238,6 +242,12 @@ def _validation_finished(page, filing: Path, before: str, started_at: float, obs
             observed.append(True)
         return False
     body = page.locator("body").inner_text()
+    # 형식검증 오류면 내용검증 완료 문구가 나오지 않는다. 이 파일의 새 결과일 때 기다리지 않고 멈춘다
+    # (2026-10-27 상속세 G101000 옛 파일 실측: 「[형식검증하기]가 완료」 뒤 이 문구).
+    if _shows_file(body, filing) and FORMAT_FAIL_TEXT in body:
+        old_fail = _shows_file(before, filing) and FORMAT_FAIL_TEXT in before
+        if (bool(observed) if old_fail else body != before):
+            raise RuntimeError("형식검증 오류: 내용검증할 자료가 없습니다. 홈택스 화면의 형식검증 오류내용을 확인하세요.")
     if not _shows_file(body, filing) or DONE_TEXT not in body:
         return False
     old_result = _shows_file(before, filing) and DONE_TEXT in before
@@ -291,6 +301,9 @@ def _open_pending(page, attempts: int = 10, timeout: float = 30.0) -> None:
         busy: list = []
 
         def ready() -> bool:
+            if CONTENT_WARNING_TEXT in _all_text(page):
+                raise RuntimeError("홈택스 내용검증에 경고/안내 메시지가 있습니다. 확인 창을 누르지 않고 멈췄습니다. "
+                                   "Chrome 화면에서 [확인]으로 메시지를 보고 직접 판단하세요.")
             if _confirm_notice(page, PENDING_BUSY_NOTICE):
                 busy.append(True)
                 return True

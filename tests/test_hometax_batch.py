@@ -48,3 +48,26 @@ def test_slip_is_fetched_after_hometax_and_only_for_confirmed_wetax(tmp_path, mo
     assert calls == [("wetax.conversion", "local.Y13"), ("wetax.conversion", "other.Y13"),
                      ("hometax.conversion", "transfer.01"), ("wetax.slip", "local.Y13")]
     assert [i.status for i in items] == ["saved", "unknown", "saved"]
+
+
+def test_check_only_calls_prepare_and_never_submits(tmp_path, monkeypatch, capsys):
+    made = files(tmp_path)
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        if args[0] == "wetax.conversion":
+            return 0, {"status": "validated", "rows": [{"name": "가상", "payable": 1000}]}, ""
+        if "gift" in args[3]:
+            return 1, None, "검증 오류: 형식 1명, 내용 0명"
+        return 0, {"rows": [{"name": "가상", "payable": 5000, "note": ""}]}, ""
+
+    monkeypatch.setattr(batch, "_run", fake)
+    assert batch.main(["--check", str(made["gift.01"]), str(made["local.Y13"]), str(made["transfer.01"])]) == 1
+    # 제출·접수증·납부서 명령(run·submit·wetax.slip)은 한 번도 부르지 않는다.
+    assert [a[:2] for a in calls] == [["wetax.conversion", "prepare"], ["hometax.conversion", "prepare"],
+                                      ["hometax.conversion", "prepare"]]
+    assert calls[0][-2:] == ["--browser", "chrome"]
+    assert not any(word in a for a in calls for word in ("run", "submit", "wetax.slip"))
+    out = capsys.readouterr().out
+    assert '"check": true' in out and '"status": "checked"' in out and "검증 오류" in out

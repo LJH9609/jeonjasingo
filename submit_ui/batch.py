@@ -28,7 +28,7 @@ def accept_file_drag(event):
         event.acceptProposedAction()
 
 STATUS = {"saved": "완료", "submitted": "제출됨·납부서 미수령", "unknown": "결과 확인 필요", "failed": "실패",
-          "pending": "진행 안 됨"}
+          "pending": "진행 안 됨", "checked": "검증 통과(제출 안 함)"}
 
 
 class BatchDialog(QDialog):
@@ -77,10 +77,14 @@ class BatchDialog(QDialog):
         self.cancel_button = QPushButton("취소")
         self.cancel_button.setEnabled(False)
         self.close_button = QPushButton("닫기")
+        self.check_button = QPushButton("일괄 검증 (제출 안 함)")
+        self.check_button.setToolTip("로그인·파일 올리기·검증·미제출 목록까지만 확인합니다. 제출하지 않습니다.")
         self.start_button.clicked.connect(self.start)
+        self.check_button.clicked.connect(lambda: self.start(check=True))
         self.cancel_button.clicked.connect(self.cancel)
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.start_button)
+        buttons.addWidget(self.check_button)
         buttons.addWidget(self.cancel_button)
         buttons.addStretch()
         buttons.addWidget(self.close_button)
@@ -146,18 +150,22 @@ class BatchDialog(QDialog):
             self.out_dir.setText(name)
 
     def set_busy(self, busy: bool):
-        for widget in (self.start_button, self.add_button, self.remove_button, self.out_dir, self.files, self.close_button):
+        for widget in (self.start_button, self.check_button, self.add_button, self.remove_button, self.out_dir, self.files, self.close_button):
             widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
 
-    def command(self) -> list[str]:
-        args = python_command() + ["-m", "hometax.batch"] + [str(path) for path in self.paths()]
+    def command(self, check: bool = False) -> list[str]:
+        """check=True는 검증만 한다(hometax.batch --check: prepare만 부르고 제출하지 않음)."""
+        args = python_command() + ["-m", "hometax.batch"]
+        if check:
+            return args + ["--check"] + [str(path) for path in self.paths()]
+        args += [str(path) for path in self.paths()]
         out = self.out_dir.text().strip().strip('"')
         if out:
             args += ["--out", out]
         return args
 
-    def start(self):
+    def start(self, check: bool = False):
         paths = self.paths()
         if not paths:
             QMessageBox.information(self, "일괄 신고", "신고 파일을 추가하세요.")
@@ -173,7 +181,7 @@ class BatchDialog(QDialog):
             except OSError as exc:
                 QMessageBox.warning(self, "일괄 신고", f"저장 폴더를 만들 수 없습니다: {exc}")
                 return
-        command = self.command()
+        command = self.command(check)
         process = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
@@ -187,7 +195,7 @@ class BatchDialog(QDialog):
         self.cancelled = False
         self.process = process
         self.set_busy(True)
-        self.log.appendPlainText(f"▶ 일괄 신고 {len(paths)}건")
+        self.log.appendPlainText(f"▶ 일괄 검증 {len(paths)}건 (제출하지 않음)" if check else f"▶ 일괄 신고 {len(paths)}건")
         process.start(command[0], command[1:])
         process.closeWriteChannel()
 
