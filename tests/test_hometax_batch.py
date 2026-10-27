@@ -71,3 +71,15 @@ def test_check_only_calls_prepare_and_never_submits(tmp_path, monkeypatch, capsy
     assert not any(word in a for a in calls for word in ("run", "submit", "wetax.slip"))
     out = capsys.readouterr().out
     assert '"check": true' in out and '"status": "checked"' in out and "검증 오류" in out
+
+
+def test_warning_stop_is_its_own_status_not_a_failure(tmp_path, monkeypatch):
+    from hometax import conversion
+    assert batch.WARNING_PREFIX == conversion.WARNING_PREFIX
+    made = files(tmp_path)
+    message = conversion._warning_message(["[안내] 신고서재제출여부: 이미 제출된 신고서가 있습니다."])
+    monkeypatch.setattr(batch, "_run", lambda args: (1, None, message))
+    items = batch.check([made["transfer.01"]])
+    assert items[0].status == "warning" and "신고서재제출여부" in items[0].message
+    items = batch.run([made["gift.01"]])
+    assert items[0].status == "warning"

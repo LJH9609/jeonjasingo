@@ -1,3 +1,4 @@
+import types
 """홈택스 자동 신고 흐름의 대기 규칙: 고정 대기 대신 조건 폴링, 제출 중 전자서명창 자동 처리(가짜 화면)."""
 import time
 from pathlib import Path
@@ -162,9 +163,56 @@ def test_pending_list_stops_on_content_warning_dialog_without_pressing_it(monkey
                "그대로 신고서를 제출하려면 [취소] 버튼을 선택하세요.")
     monkeypatch.setattr(conversion, "_all_text", lambda p: warning)
     monkeypatch.setattr(conversion, "_confirm_notice", lambda p, text: pytest.fail("알림을 누르면 안 됨"))
-    with pytest.raises(RuntimeError, match="경고/안내"):
+    monkeypatch.setattr(conversion, "_read_content_warnings",
+                        lambda p: ["[안내] 신고서재제출여부: 해당 과세기간에 이미 제출된 신고서가 있습니다."])
+    with pytest.raises(RuntimeError, match=r"^경고 확인 필요: \[안내\] 신고서재제출여부: 해당 과세기간에 이미 제출"):
         conversion._open_pending(page, timeout=1)
     assert len(clicks) == 1  # 「제출하러 가기」 한 번뿐
+    monkeypatch.setattr(conversion, "_read_content_warnings", lambda p: [])
+    with pytest.raises(RuntimeError, match="경고 내용을 읽지 못했습니다. 제출하지 않고 멈췄습니다"):
+        conversion._open_pending(page, timeout=1)
+
+
+class _Button:
+    def __init__(self, value, pressed):
+        self.value, self.pressed = value, pressed
+
+    def count(self):
+        return 1
+
+    @property
+    def first(self):
+        return self
+
+    def get_attribute(self, name):
+        return self.value
+
+    def click(self, **kwargs):
+        self.pressed.append(self.value)
+
+
+class _Dialog:
+    def __init__(self, button):
+        self.button = button
+
+    def filter(self, **kwargs):
+        return self
+
+    @property
+    def last(self):
+        return self
+
+    def locator(self, selector):
+        return self.button
+
+
+@pytest.mark.parametrize("value", ["취소", "닫기", None])
+def test_warning_reader_presses_only_a_confirm_button_labelled_confirm(value):
+    pressed = []
+    dialog = _Dialog(_Button(value, pressed))
+    page = types.SimpleNamespace(locator=lambda selector: dialog)
+    assert conversion._read_content_warnings(page, timeout=0.1) == []
+    assert pressed == []  # 「확인」이 아니면 아무것도 누르지 않는다
 
 class SimpleClick:
     def __init__(self, clicks):

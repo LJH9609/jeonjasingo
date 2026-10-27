@@ -292,6 +292,53 @@ def _pending_rows(page) -> list[Pending]:
 PENDING_BUSY_NOTICE = "검증작업이 진행중입니다"  # 화면은 완료인데 서버 처리가 덜 끝났을 때 제출하러 가기에 뜬다(2026-10-23 실측)
 
 
+WARNING_PREFIX = "경고 확인 필요"  # 일괄 신고가 이 머리말로 실패와 구별한다
+_WARNING_DIALOG = "div.w2group"  # 경고 확인 창: 취소·확인·닫기(…_wframe_btn_cancel/confirm/close), 2026-10-27 실측
+_WARNING_ROW_BUTTON = "input[id$='_btn_warning']:visible"  # 내용검증(경고/안내) 탭의 납세자별 [경고내역]
+_WARNING_GRID = "table[id$='ErrBrkdInqrDVOListDes_body_table']:visible"  # 「신고서 오류내역 조회」 표
+
+
+def _read_content_warnings(page, timeout: float = 20.0) -> list[str]:
+    """경고 확인 창의 [확인](경고 목록 보기)만 누르고 [경고내역] 표에서 「[메시지유형] 항목명: 내용」을 읽는다.
+
+    [취소]는 「그대로 신고서를 제출」로 이어지므로 절대 누르지 않는다. 버튼을 하나로 확정하지 못하거나 읽지
+    못하면 빈 목록을 돌려준다(호출한 쪽은 어느 경우든 제출하지 않고 멈춘다)."""
+    try:
+        dialog = page.locator(_WARNING_DIALOG).filter(has_text=CONTENT_WARNING_TEXT).filter(
+            has=page.locator(_CONFIRM)).last
+        confirm = dialog.locator(_CONFIRM)
+        if confirm.count() != 1 or confirm.first.get_attribute("value") != "확인":
+            return []
+        confirm.first.click(timeout=3000)
+        _wait_until(lambda: page.locator(_WARNING_ROW_BUTTON).count() > 0, timeout, "경고내역 버튼")
+        page.locator(_WARNING_ROW_BUTTON).first.click(timeout=3000)
+        table: list = []
+
+        def filled() -> bool:  # 표 틀이 먼저 뜨고 행은 나중에 채워진다(2026-10-27 실측)
+            if not page.locator(_WARNING_GRID).count():
+                return False
+            grid = page.locator(_WARNING_GRID).first
+            head = grid.evaluate("e => [...e.querySelectorAll('thead th, thead td')].map(c => c.innerText.trim())")
+            rows = grid.evaluate("e => [...e.querySelectorAll('tbody tr')].map(r => [...r.querySelectorAll('td')]"
+                                 ".map(c => c.innerText.trim()))")
+            rows = [row for row in rows if len(row) == len(head) and any(row)]
+            table[:] = [head, rows]
+            return bool(rows)
+
+        _wait_until(filled, timeout, "경고내역 표")
+        head, rows = table
+        kind, item, text = (head.index(name) for name in ("메시지유형", "항목명", "내용검증 오류내역"))
+        return [f"[{row[kind]}] {row[item]}: {' '.join(row[text].split())}" for row in rows]
+    except Exception:
+        return []
+
+
+def _warning_message(warnings: list[str]) -> str:
+    detail = " / ".join(warnings) if warnings else "경고 내용을 읽지 못했습니다"
+    return (f"{WARNING_PREFIX}: {detail}. 제출하지 않고 멈췄습니다. "
+            "Chrome 화면에서 확인한 뒤 제출할지 직접 정하세요.")
+
+
 def _open_pending(page, attempts: int = 10, timeout: float = 30.0) -> None:
     """「제출하러 가기」를 눌러 제출 목록을 연다. 검증작업 진행중 알림이면 닫고 잠시 뒤 다시 누른다.
 
@@ -302,8 +349,7 @@ def _open_pending(page, attempts: int = 10, timeout: float = 30.0) -> None:
 
         def ready() -> bool:
             if CONTENT_WARNING_TEXT in _all_text(page):
-                raise RuntimeError("홈택스 내용검증에 경고/안내 메시지가 있습니다. 확인 창을 누르지 않고 멈췄습니다. "
-                                   "Chrome 화면에서 [확인]으로 메시지를 보고 직접 판단하세요.")
+                raise RuntimeError(_warning_message(_read_content_warnings(page)))
             if _confirm_notice(page, PENDING_BUSY_NOTICE):
                 busy.append(True)
                 return True

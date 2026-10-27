@@ -19,6 +19,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+WARNING_PREFIX = "경고 확인 필요"  # hometax.conversion.WARNING_PREFIX와 같아야 한다(테스트로 확인)
 FORMS = {"C1163": "양도소득세", "G1015": "증여세", "G1010": "상속세"}  # 01 레코드 서식코드 앞 5자리
 
 
@@ -27,7 +28,7 @@ class Item:
     path: str
     site: str  # "wetax" | "hometax"
     tax: str
-    status: str = "pending"  # submitted | failed | unknown | saved
+    status: str = "pending"  # submitted | failed | unknown | saved | checked | warning
     message: str = ""
     files: dict = field(default_factory=dict)
 
@@ -96,7 +97,7 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
                 item.files = {k: v for k, v in result.items() if k == "receipt" or k.startswith("payment")}
                 item.message = result.get("payment_error", "")
             else:
-                item.status, item.message = "failed", error or "홈택스 신고를 마치지 못했습니다."
+                item.status, item.message = _failure(error, "홈택스 신고를 마치지 못했습니다.")
         print(f"STEP [{index}/{total}] {item.status} {item.message}".rstrip(), flush=True)
     for item in items:
         if item.site != "wetax" or item.status != "submitted":
@@ -109,6 +110,13 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
         else:
             item.message = (error or "납부서를 받지 못했습니다.") + f" 나중에 py -m wetax.slip \"{path}\" 로 다시 받으세요."
     return items
+
+
+def _failure(error: str, default: str) -> tuple[str, str]:
+    """홈택스 경고 확인 창에서 멈춘 파일은 실패와 구별한다(사람이 경고를 보고 직접 제출할지 정한다)."""
+    if error.startswith(WARNING_PREFIX):
+        return "warning", error
+    return "failed", error or default
 
 
 def check_command(item: Item) -> list[str]:
@@ -135,7 +143,7 @@ def check(paths: list[Path]) -> list[Item]:
             if row.get("note"):
                 item.message += f" ({row['note']})"
         else:
-            item.status, item.message = "failed", error or f"{site} 검증을 마치지 못했습니다."
+            item.status, item.message = _failure(error, f"{site} 검증을 마치지 못했습니다.")
         print(f"STEP [{index}/{total}] {item.status} {item.message}".rstrip(), flush=True)
     return items
 

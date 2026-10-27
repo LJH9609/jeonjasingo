@@ -28,7 +28,8 @@ def accept_file_drag(event):
         event.acceptProposedAction()
 
 STATUS = {"saved": "완료", "submitted": "제출됨·납부서 미수령", "unknown": "결과 확인 필요", "failed": "실패",
-          "pending": "진행 안 됨", "checked": "검증 통과(제출 안 함)"}
+          "pending": "진행 안 됨", "checked": "검증 통과(제출 안 함)",
+          "warning": "경고 확인 필요(제출 안 함)"}
 
 
 class BatchDialog(QDialog):
