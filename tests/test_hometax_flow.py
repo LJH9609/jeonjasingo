@@ -20,7 +20,7 @@ class Locator:
     def nth(self, i):
         return self.items[i]
 
-    def inner_text(self):
+    def inner_text(self, **kwargs):
         return self.text
 
     def locator(self, selector):
@@ -90,6 +90,30 @@ def test_stacked_notices_are_closed_from_the_top_one():
     upper = Locator(text="세무대리인 전용 화면입니다")
     popups.handle(Page(boxes=[lower, upper]), rounds=1, wait=0)
     assert lower.clicks == [] and upper.clicks[-1] == "click"
+
+
+def test_notice_redrawn_while_clicking_is_found_again_next_round():
+    # 로그인 직후 알림이 누르는 순간 다시 그려져 [취소] 클릭이 30초 막히고 로그인이 실패했다(2026-10-29 실측).
+    # 짧게 누르고, 실패하면 다음 차례에 새 알림을 다시 찾는다.
+    class Redrawn(Locator):
+        def click(self, **kwargs):
+            assert kwargs.get("timeout", 30000) <= 3000
+            raise TimeoutError("element was detached from the DOM")
+
+    stale = Redrawn(text="화면축소 안내")
+    fresh = Locator(text="화면축소 안내")
+
+    class Swap(Page):
+        def locator(self, selector):
+            found = super().locator(selector)
+            if selector == popups._BOX and stale.clicks:
+                self.boxes = [fresh]
+                found = Locator(self.boxes)
+            return found
+
+    page = Swap(boxes=[stale])
+    assert popups.handle(page, rounds=2, wait=0) == ["cancel: 화면축소 안내"]
+    assert fresh.clicks[-1] == "click"
 
 
 def test_busy_notice_confirm_clicks_the_top_box(monkeypatch):

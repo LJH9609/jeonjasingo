@@ -35,13 +35,22 @@ def handle(page, rounds: int = 5, wait: float = 1.5) -> list[str]:
         boxes = _boxes_within(page, wait)
         handled = False
         # 겹친 알림은 나중에 뜬 것이 위에 있어 아래 알림의 버튼을 가린다(2026-10-23 실측). 위부터 닫는다.
+        # 누르는 순간 알림이 다시 그려져 요소가 바뀌면 30초 기본 대기에 걸려 로그인이 실패했다(2026-10-29 실측).
+        # 3초만 시도하고, 실패하면 다음 차례에 새 알림을 다시 찾는다.
         for i in reversed(range(boxes.count())):
             box = boxes.nth(i)
-            text = box.inner_text()
+            try:
+                text = box.inner_text(timeout=3000)
+            except Exception:
+                handled = True
+                break
             for key, action in RULES:
                 if key in text:
-                    box.locator(f"input[id$='_wframe_btn_{action}']").first.click()
-                    done.append(f"{action}: {text.strip()[:60]}")
+                    try:
+                        box.locator(f"input[id$='_wframe_btn_{action}']").first.click(timeout=3000)
+                        done.append(f"{action}: {text.strip()[:60]}")
+                    except Exception:
+                        pass
                     handled = True
                     break
             if handled:

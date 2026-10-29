@@ -351,6 +351,35 @@ def test_transfer_payment_list_reports_how_many_slips(monkeypatch):
     assert clicked == ["view", "slip-first", "close"] and info == {"slips": 2}
 
 
+def test_payment_list_rows_are_counted_after_they_are_drawn(monkeypatch):
+    # 목록 틀이 먼저 뜨고 줄은 나중에 그려진다(2026-10-29 실측: 뜬 직후 0줄, 0.5초 뒤 2줄).
+    # 뜬 직후에 세면 분납 2회차 납부서를 놓친다.
+    counts = iter([0, 0, 2])
+
+    class Slips:
+        def count(self):
+            return next(counts, 2)
+
+        def nth(self, index):
+            return SimpleNamespace(click=lambda **kwargs: None)
+
+    class Layer:
+        def locator(self, selector):
+            return Slips() if "납부서" in selector else SimpleNamespace(first=SimpleNamespace(click=lambda **k: None))
+
+    @contextmanager
+    def popup(**kwargs):
+        yield SimpleNamespace(value=object())
+
+    page = SimpleNamespace(context=SimpleNamespace(pages=[], expect_page=popup))
+    monkeypatch.setattr(conversion, "_payment_list", lambda page: Layer())
+    monkeypatch.setattr(conversion.time, "sleep", lambda seconds: None)
+    row = SimpleNamespace(locator=lambda selector: SimpleNamespace(nth=lambda i: SimpleNamespace(click=lambda: None)))
+    info = {}
+    conversion._open_report(page, row, 1, 0, info)
+    assert info == {"slips": 2}
+
+
 def test_installment_payment_slips_are_all_saved(tmp_path, monkeypatch):
     # 분납이면 납부서 목록에 두 장이 있다(2026-10-23 사용자 지적). 두 장 모두 받는다.
     calls = []

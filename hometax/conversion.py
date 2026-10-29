@@ -120,6 +120,20 @@ def _wait_until(check, timeout: float, what: str, step: float = 0.5) -> None:
     raise TimeoutError(f"{what} 화면을 기다리다 멈췄습니다({timeout:.0f}초).")
 
 
+def _settled_count(locator, what: str, timeout: float = 30.0, quiet: int = 2, step: float = 0.5) -> int:
+    """줄이 하나 이상 그려지고 quiet번 연달아 같은 수일 때의 줄 수. 줄이 끝내 없으면 TimeoutError."""
+    deadline = time.monotonic() + timeout
+    last, same = -1, 0
+    while time.monotonic() < deadline:
+        count = locator.count()
+        same = same + 1 if count == last else 0
+        last = count
+        if count and same >= quiet:
+            return count
+        time.sleep(step)
+    raise TimeoutError(f"{what} 화면을 기다리다 멈췄습니다({timeout:.0f}초).")
+
+
 def _file_frame(page):
     """RAON K 업로더의 파일 입력이 든 프레임. 화면 전환 중 사라진 프레임은 건너뛴다."""
     for frame in page.frames:
@@ -557,8 +571,10 @@ def _open_report(page, row, index: int, slip: int = 0, info: dict | None = None)
         return report
     layer = _payment_list(page)
     slips = layer.locator("img[alt='납부서']")
+    # 목록 틀이 먼저 뜨고 줄은 나중에 그려진다(2026-10-29 실측: 뜬 직후 0줄, 0.5초 뒤 2줄).
+    # 뜬 직후에 세면 0줄을 1장으로 보고 분납 2회차 납부서를 놓친다. 줄 수가 잠깐 그대로일 때 센다.
     if info is not None:
-        info["slips"] = slips.count()
+        info["slips"] = _settled_count(slips, "납부서 목록 줄")
     with page.context.expect_page(timeout=30000) as popup:
         slips.nth(slip).click()
     report = popup.value
