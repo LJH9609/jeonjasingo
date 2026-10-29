@@ -29,7 +29,7 @@ def accept_file_drag(event):
 
 STATUS = {"saved": "완료", "submitted": "제출됨·납부서 미수령", "unknown": "결과 확인 필요", "failed": "실패",
           "pending": "진행 안 됨", "checked": "검증 통과(제출 안 함)",
-          "warning": "경고 확인 필요(제출 안 함)"}
+          "warning": "경고 확인 필요(제출 안 함)", "incomplete": "접수됨·후속 확인 필요"}
 
 
 class BatchDialog(QDialog):
@@ -68,7 +68,8 @@ class BatchDialog(QDialog):
         self.summary = QLabel("홈택스 .01과 위택스 .Y13 파일을 함께 고르거나 이 창에 끌어다 놓을 수 있습니다. "
                               "세목(양도·증여·상속·지방소득세)은 파일 내용으로 구분합니다. 위택스를 먼저 제출하고, "
                               "가상계좌가 찍히는 동안 홈택스를 신고한 뒤 위택스 납부서를 받습니다. "
-                              "검증을 통과하면 확인 없이 실제 제출합니다.")
+                              "첨부서류 PDF는 파일 이름에 신고인 성명을 넣어 함께 넣으면(예: 홍길동님_첨부서류.pdf) "
+                              "양도소득세 접수 뒤 제출합니다. 검증을 통과하면 확인 없이 실제 제출합니다.")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
 
@@ -129,7 +130,7 @@ class BatchDialog(QDialog):
 
     def add_files(self):
         names, _ = QFileDialog.getOpenFileNames(self, "신고 파일 선택", str(Path.home() / "Desktop"),
-                                                "신고 파일 (*.01 *.Y13 *.y13);;모든 파일 (*)")
+                                                "신고 파일·첨부서류 (*.01 *.Y13 *.y13 *.pdf);;모든 파일 (*)")
         self.add_and_report([Path(name) for name in names])
 
     def dragEnterEvent(self, event):

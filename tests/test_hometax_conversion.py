@@ -60,3 +60,16 @@ def test_transfer_amounts_come_from_the_total_row(tmp_path):
     transfer.write_bytes(b"\r\n".join(rows) + b"\r\n")
     assert file_amounts("양도소득세", transfer) == {
         "tax_base": 164_700_000, "computed_tax": 42_646_000, "surcharge": 0}
+
+
+def test_transfer_installment_is_read_from_the_total_row(tmp_path):
+    from hometax.amounts import transfer_installment
+
+    def row(area: str, rate: str, split: int) -> bytes:
+        return amount_record("C116300" + area + rate, {(199, 212): split}, 450)
+
+    transfer = tmp_path / "양도.01"
+    transfer.write_bytes(b"\r\n".join([b"01C116300", row("1", "10", 7), row("Z", "00", 12_345_678)]) + b"\r\n")
+    assert transfer_installment(transfer) == 12_345_678
+    transfer.write_bytes(b"01G101500\r\n")
+    assert transfer_installment(transfer) is None

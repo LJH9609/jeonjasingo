@@ -3,6 +3,9 @@
 py -m hometax.batch <신고파일...> [--out 저장폴더] [--wait 분]
 py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
 
+첨부서류 PDF를 함께 주면(예: `홍길동님_첨부서류.pdf`) 파일 이름에 든 성명으로 양도소득세 신고 파일과 짝지어,
+그 신고가 접수된 뒤 `hometax.attach`로 제출한다. 짝이 하나로 정해지지 않으면 아무것도 제출하기 전에 멈춘다.
+
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
 5~10분) 홈택스 .01을 신고하고 접수증·납부서를 받는다 → 위택스 납부서를 받는다. 지방소득세는 신고서 없이
 납부서만 받는다.
@@ -28,12 +31,15 @@ class Item:
     path: str
     site: str  # "wetax" | "hometax"
     tax: str
-    status: str = "pending"  # submitted | failed | unknown | saved | checked | warning
+    status: str = "pending"  # submitted | failed | unknown | saved | checked | warning | incomplete
     message: str = ""
     files: dict = field(default_factory=dict)
+    attachments: list = field(default_factory=list)  # 접수 뒤 제출할 첨부서류 PDF 경로
 
 
 def classify(path: Path) -> Item:
+    if path.suffix.lower() == ".pdf":
+        return Item(str(path), "attach", "첨부서류")
     if path.suffix.upper() == ".Y13":
         return Item(str(path), "wetax", "지방소득세")
     if path.suffix.lower() == ".01":
@@ -47,9 +53,32 @@ def classify(path: Path) -> Item:
 
 
 def plan(paths: list[Path]) -> list[Item]:
-    """위택스를 먼저, 홈택스를 뒤에 둔다. 같은 사이트 안에서는 고른 순서를 지킨다."""
+    """위택스를 먼저, 홈택스를 뒤에 둔다. 같은 사이트 안에서는 고른 순서를 지킨다. 첨부 PDF는 짝인 신고에 붙인다."""
     items = [classify(path) for path in paths]
+    pair([item for item in items if item.site == "attach"], [item for item in items if item.site == "hometax"])
     return [item for item in items if item.site == "wetax"] + [item for item in items if item.site == "hometax"]
+
+
+def pair(pdfs: list[Item], filings: list[Item]) -> None:
+    """첨부 PDF마다 파일 이름에 성명이 든 양도소득세 신고 파일 하나를 찾는다. 없거나 여럿이면 멈춘다."""
+    if not pdfs:
+        return
+    from . import attach  # 브라우저 모듈을 끌어오므로 첨부가 있을 때만 읽는다(화면용 .venv에는 Playwright가 없다)
+    named = []
+    for item in filings:
+        if item.tax == "양도소득세":
+            named.append((attach.taxpayer_name(Path(item.path)), item))
+    for pdf in pdfs:
+        name = Path(pdf.path).name
+        matches = [item for person, item in named if person in name]
+        if len(matches) != 1:
+            found = "없습니다" if not matches else "여럿입니다"
+            raise ValueError(f"{name}: 파일 이름의 성명과 맞는 양도소득세 신고 파일이 {found}. "
+                             "첨부서류 이름에 신고인 성명을 넣고(예: 홍길동님_첨부서류.pdf) 그 사람의 신고 파일을 함께 넣으세요.")
+        matches[0].attachments.append(pdf.path)
+    for item in filings:
+        if item.attachments:
+            attach.check_files([Path(p) for p in item.attachments])
 
 
 def _run(args: list[str]) -> tuple[int, dict | None, str]:
@@ -94,8 +123,12 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
             code, result, error = _run(["hometax.conversion", "run", item.tax, str(path), str(out)])
             if code == 0 and result and result.get("receipt_no"):
                 item.status = "saved"
-                item.files = {k: v for k, v in result.items() if k == "receipt" or k.startswith("payment")}
-                item.message = result.get("payment_error", "")
+                item.files = {k: v for k, v in result.items()
+                              if k == "receipt" or k.startswith("payment") and k != "payment_error"}
+                if result.get("payment_error"):  # 접수는 됐으나 납부서를 다 받지 못했다
+                    item.status, item.message = "incomplete", result["payment_error"]
+                if item.attachments:
+                    _attach(item, result["receipt_no"])
             else:
                 item.status, item.message = _failure(error, "홈택스 신고를 마치지 못했습니다.")
         print(f"STEP [{index}/{total}] {item.status} {item.message}".rstrip(), flush=True)
@@ -110,6 +143,18 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
         else:
             item.message = (error or "납부서를 받지 못했습니다.") + f" 나중에 py -m wetax.slip \"{path}\" 로 다시 받으세요."
     return items
+
+
+def _attach(item: Item, receipt_no: str) -> None:
+    """접수된 신고에 첨부서류를 낸다. 실패해도 신고는 접수됐으므로 상태만 「후속 확인」으로 둔다."""
+    print(f"STEP 첨부서류 제출: {', '.join(Path(p).name for p in item.attachments)}", flush=True)
+    code, result, error = _run(["hometax.attach", item.tax, item.path, *item.attachments, "--receipt", receipt_no])
+    if code == 0 and (result or {}).get("status") == "submitted":
+        item.files["attachments"] = ", ".join(Path(p).name for p in item.attachments)
+        return
+    reason = f"첨부서류를 내지 못했습니다: {error or '결과를 읽지 못했습니다.'} 홈택스 「신고 부속·증빙서류 제출」에서 확인하세요."
+    item.status = "incomplete"
+    item.message = f"{item.message} / {reason}" if item.message else reason
 
 
 def _failure(error: str, default: str) -> tuple[str, str]:
@@ -133,6 +178,8 @@ def check(paths: list[Path]) -> list[Item]:
     for index, item in enumerate(items, 1):
         site = "위택스" if item.site == "wetax" else "홈택스"
         print(f"STEP [{index}/{total}] {site} {item.tax} 검증(제출 안 함): {Path(item.path).name}", flush=True)
+        for pdf in item.attachments:
+            print(f"  접수 뒤 첨부: {Path(pdf).name}", flush=True)
         code, result, error = _run(check_command(item))
         rows = (result or {}).get("rows") or []
         if code == 0 and len(rows) == 1:

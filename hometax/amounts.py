@@ -4,13 +4,15 @@
 - 증여세 G101500(2025년 10월 v2.0): 과세표준 179~191, 산출세액 197~209, 세대생략가산액 210~222
 - 상속세 G101000(2026년 2월): 과세표준 52~65, 산출세액 71~84, 세대생략가산액 85~98
 - 양도소득세 C116300(V5.17): 03 합계 행(국내외분 Z·세율구분 00). Z·98은 지방소득세 행이다.
-  국내외분 10, 세율구분 11~12, 과세표준 52~64, 산출세액 70~82. 음수는 맨 앞에 '-'를 쓴다.
+  국내외분 10, 세율구분 11~12, 과세표준 52~64, 산출세액 70~82, 분납(물납)할 세액 200~212.
+  음수는 맨 앞에 '-'를 쓴다.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 _TRANSFER = ("C116300", (9, 10), (10, 12), (51, 64), (69, 82))  # 서식코드, 국내외분, 세율구분, 과세표준, 산출세액
+_INSTALLMENT = (199, 212)  # 양도소득세 03 합계 행의 분납(물납)할 세액(2026-10-29 실제 분납 신고 파일로 대조)
 _SLICES = {  # 세목: (서식코드, 과세표준, 산출세액, 세대생략가산액)
     "증여세": ("G101500", (178, 191), (196, 209), (209, 222)),
     "상속세": ("G101000", (51, 65), (70, 84), (84, 98)),
@@ -26,18 +28,31 @@ def _records(data: bytes, form: str) -> list[bytes]:
     return [r for r in data.split(b"\r\n") if r[:2] == b"03" and r[2:9] == form.encode("ascii")]
 
 
+def _transfer_total(data: bytes) -> bytes | None:
+    form, area, rate, _, _ = _TRANSFER
+    rows = [r for r in _records(data, form) if r[area[0]:area[1]] == b"Z" and r[rate[0]:rate[1]] == b"00"]
+    return rows[0] if len(rows) == 1 else None
+
+
+def transfer_installment(filing: Path) -> int | None:
+    """양도소득세 신고 파일의 분납할 세액. 0보다 크면 납부서가 납부기한별로 두 장이다. 읽지 못하면 None."""
+    try:
+        total = _transfer_total(filing.read_bytes())
+        return _number(total, _INSTALLMENT) if total is not None else None
+    except Exception:
+        return None
+
+
 def file_amounts(tax: str, filing: Path) -> dict[str, int] | None:
     """{'tax_base', 'computed_tax', 'surcharge'}. 읽지 못하면 None."""
     try:
         data = filing.read_bytes()
         if tax == "양도소득세":
-            form, area, rate, base, computed = _TRANSFER
-            rows = [r for r in _records(data, form)
-                    if r[area[0]:area[1]] == b"Z" and r[rate[0]:rate[1]] == b"00"]
-            if len(rows) != 1:
+            _, _, _, base, computed = _TRANSFER
+            total = _transfer_total(data)
+            if total is None:
                 return None
-            return {"tax_base": _number(rows[0], base), "computed_tax": _number(rows[0], computed),
-                    "surcharge": 0}
+            return {"tax_base": _number(total, base), "computed_tax": _number(total, computed), "surcharge": 0}
         form, base, computed, surcharge = _SLICES[tax]
         for record in _records(data, form):
             return {"tax_base": _number(record, base), "computed_tax": _number(record, computed),

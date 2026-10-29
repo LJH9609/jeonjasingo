@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import checkpoint, credentials, login as login_module, popups, runlog
-from .amounts import file_amounts
+from .amounts import file_amounts, transfer_installment
 from .browser import hometax_page
 from .login import login
 from .receipt_name import rename_receipt
@@ -468,11 +468,14 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
         print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
         checkpoint.mark_submitted(state, sha256, receipt_no)
         page.get_by_text("닫기", exact=True).filter(visible=True).last.click()
-        return _save_receipts(page, receipt_no, out_dir, bool(row.payable))
+        expected = 2 if (transfer_installment(filing) or 0) > 0 else None
+        return _save_receipts(page, receipt_no, out_dir, bool(row.payable), expected)
 
 
-def _save_receipts(page, receipt_no: str, out_dir: Path, payment: bool | None) -> dict[str, str]:
-    """신고내역 조회에서 접수번호 행의 접수증(·납부서) PDF를 저장한다. payment가 None이면 납부서 「보기」가 있을 때만 받는다."""
+def _save_receipts(page, receipt_no: str, out_dir: Path, payment: bool | None,
+                   expected: int | None = None) -> dict[str, str]:
+    """신고내역 조회에서 접수번호 행의 접수증(·납부서) PDF를 저장한다. payment가 None이면 납부서 「보기」가 있을 때만 받는다.
+    expected는 받아야 할 납부서 장수다(분납이면 2). 덜 받으면 payment_error에 남긴다."""
     saved = {"receipt_no": receipt_no}
     listed = _filing_history_row(page, receipt_no)
     saved["receipt"] = str(_save_report(page, listed, 0, out_dir / f"{receipt_no}.pdf"))
@@ -494,6 +497,11 @@ def _save_receipts(page, receipt_no: str, out_dir: Path, payment: bool | None) -
                     break
         except Exception as exc:
             saved["payment_error"] = f"납부서 {slip + 1}번째를 받지 못했습니다: {exc}"
+        # 납부서 목록이 덜 그려진 채 세면 분납 2회차를 놓치고도 성공으로 끝난다(2026-10-29). 신고 파일 기준으로 맞춘다.
+        got = sum(1 for key in saved if key.startswith("payment") and key != "payment_error")
+        if expected and got < expected and "payment_error" not in saved:
+            saved["payment_error"] = (f"분납이라 납부서가 {expected}장이어야 하는데 {got}장만 받았습니다. "
+                                      f"홈택스 신고내역에서 납부서를 확인하세요.")
     return saved
 
 

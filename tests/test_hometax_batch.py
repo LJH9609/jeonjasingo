@@ -83,3 +83,49 @@ def test_warning_stop_is_its_own_status_not_a_failure(tmp_path, monkeypatch):
     assert items[0].status == "warning" and "신고서재제출여부" in items[0].message
     items = batch.run([made["gift.01"]])
     assert items[0].status == "warning"
+
+
+def transfer_filing(path, name):
+    """01 레코드 72~101바이트에 성명(CP949)을 둔 가상 양도소득세 신고 파일."""
+    record = b"01C116300" + b"9001011234567" + b" " * 49 + name.encode("cp949").ljust(30) + b" " * 20
+    path.write_bytes(record + b"\r\n")
+    return path
+
+
+def test_attachments_pair_with_the_filing_by_name_in_the_pdf(tmp_path):
+    first = transfer_filing(tmp_path / "a.01", "가상일")
+    second = transfer_filing(tmp_path / "b.01", "가상이")
+    pdf = tmp_path / "가상이님_첨부서류.pdf"
+    pdf.write_bytes(b"%PDF")
+    items = batch.plan([first, pdf, second])
+    assert [(Path(i.path).name, i.attachments) for i in items] == [("a.01", []), ("b.01", [str(pdf)])]
+
+
+@pytest.mark.parametrize("names", [["가상일"], ["가상이", "가상이"]])
+def test_attachment_without_exactly_one_filing_stops_before_submitting(tmp_path, names):
+    filings = [transfer_filing(tmp_path / f"{i}.01", name) for i, name in enumerate(names)]
+    pdf = tmp_path / "가상이님_첨부서류.pdf"
+    pdf.write_bytes(b"%PDF")
+    with pytest.raises(ValueError, match="양도소득세 신고 파일이"):
+        batch.plan([*filings, pdf])
+
+
+def test_attachments_are_submitted_after_the_receipt_and_problems_are_flagged(tmp_path, monkeypatch):
+    filing = transfer_filing(tmp_path / "a.01", "가상일")
+    pdf = tmp_path / "가상일님_첨부서류.pdf"
+    pdf.write_bytes(b"%PDF")
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        if args[0] == "hometax.conversion":
+            return 0, {"receipt_no": "R-1", "receipt": "r.pdf", "payment": "p.pdf",
+                       "payment_error": "분납이라 납부서가 2장이어야 하는데 1장만 받았습니다."}, ""
+        return 1, None, "부속서류 조회 시간 초과"
+
+    monkeypatch.setattr(batch, "_run", fake)
+    item = batch.run([filing, pdf])[0]
+    assert calls[1] == ["hometax.attach", "양도소득세", str(filing), str(pdf), "--receipt", "R-1"]
+    assert item.status == "incomplete"
+    assert "1장만" in item.message and "부속서류 조회 시간 초과" in item.message
+    assert "payment_error" not in item.files

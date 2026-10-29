@@ -150,7 +150,7 @@ def test_receipt_number_is_recorded_before_saving_pdfs(tmp_path, monkeypatch):
     monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])  # 양도세: 두 번째 확인 없음
 
-    def save(page, number, out, payment):
+    def save(page, number, out, payment, expected=None):
         saved = checkpoint.read()["history"][checkpoint.digest(filing)]
         assert saved == {"status": "submitted", "receipt_no": number}
         raise RuntimeError("PDF failure")
@@ -396,3 +396,19 @@ def test_installment_payment_slips_are_all_saved(tmp_path, monkeypatch):
     saved = conversion._save_receipts(object(), "000-0000-0-000000", tmp_path, True)
     assert calls == [(0, 0), (1, 0), (1, 1)]
     assert set(saved) == {"receipt_no", "receipt", "payment", "payment_2"}
+
+
+def test_missing_installment_slip_is_reported_not_saved_quietly(tmp_path, monkeypatch):
+    # 목록이 한 줄로 읽혀도 신고 파일에 분납할 세액이 있으면 두 장이어야 한다(2026-10-29).
+    def save(page, row, index, target, slip=0, info=None):
+        if info is not None:
+            info["slips"] = 1
+        target.write_bytes(b"pdf")
+        return target
+
+    monkeypatch.setattr(conversion, "_filing_history_row", lambda page, number: object())
+    monkeypatch.setattr(conversion, "_save_report", save)
+    saved = conversion._save_receipts(object(), "000-0000-0-000000", tmp_path, True, expected=2)
+    assert "payment" in saved and "payment_2" not in saved
+    assert "2장" in saved["payment_error"] and "1장" in saved["payment_error"]
+    assert "payment_error" not in conversion._save_receipts(object(), "000-0000-0-000000", tmp_path, True)

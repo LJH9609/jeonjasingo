@@ -38,6 +38,17 @@ def taxpayer_id(filing: Path) -> str:
     return value.decode("ascii")
 
 
+def taxpayer_name(filing: Path) -> str:
+    """양도소득세 신고 파일 01 레코드의 성명(72~101바이트, CP949). 첨부 PDF를 파일 이름으로 짝지을 때 쓴다."""
+    record = next((line for line in filing.read_bytes().splitlines() if line[:2] == b"01"), b"")
+    if record[2:9] != b"C116300":
+        raise ValueError(f"{filing.name}: 첨부서류 자동 제출은 양도소득세 신고 파일만 됩니다.")
+    name = record[71:101].decode("cp949", "replace").strip()
+    if not name:
+        raise ValueError(f"{filing.name}: 01 레코드에서 성명을 읽지 못했습니다.")
+    return name
+
+
 def receipt_for(filing: Path) -> str:
     entry = checkpoint.read().get("history", {}).get(checkpoint.digest(filing), {})
     if entry.get("status") != "submitted" or not entry.get("receipt_no"):
