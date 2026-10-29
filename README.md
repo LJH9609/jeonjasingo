@@ -34,6 +34,7 @@ py -m wetax.conversion prepare <신고파일.Y13> --resume-login  # Ego Lite 검
 py -m wetax.conversion run <신고파일.Y13>                 # Chrome 검증 후 실제 제출
 py -m wetax.slip <신고파일.Y13> [폴더] --wait 20          # 가상계좌가 찍힌 납부서 PDF
 py -m hometax.batch <파일...> [--out 폴더] [--wait 분]     # 일괄 신고
+py -m hometax.attach <세목> <신고파일> <첨부.pdf...> [--receipt 접수번호] [--check]  # 접수된 신고에 첨부서류 제출
 ```
 
 ## 저장 위치
