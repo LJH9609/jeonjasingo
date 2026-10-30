@@ -20,7 +20,7 @@ class MainWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("신고 파일을 홈택스·위택스에 제출하고 접수증·납부서를 받습니다.\n"
                                 "신고 파일은 양도석사에서 만듭니다."))
-        drop = QLabel("신고 파일(.01·.Y13)을 여기에 끌어다 놓으면\n"
+        drop = QLabel("신고 파일(.01·.Y13)과 첨부서류·스캔 PDF를 여기에 끌어다 놓으면\n"
                       "양도·증여·상속·지방소득세를 구분해 일괄 신고 창에 넣습니다.\n"
                       "(바로 제출하지 않습니다. 목록을 확인하고 「일괄 신고 진행」을 누르세요.)")
         drop.setAlignment(Qt.AlignmentFlag.AlignCenter)

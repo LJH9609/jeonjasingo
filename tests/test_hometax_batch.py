@@ -112,6 +112,33 @@ def test_attachment_pairs_with_a_gift_filing_by_donee_name(tmp_path):
     assert [(i.tax, i.attachments) for i in items] == [("양도소득세", []), ("증여세", [str(pdf)])]
 
 
+def test_pdfs_are_attachments_scans_or_refused_by_name(tmp_path):
+    def kind(name):
+        (tmp_path / name).write_bytes(b"%PDF")
+        return batch.classify(tmp_path / name).site
+
+    assert kind("가상이님_첨부서류.pdf") == "attach"
+    assert kind("가상이님_첨부서류 (2).pdf") == "attach"
+    assert kind("20261030_155357.pdf") == "scan"
+    assert kind("가상이 신고서 및 증빙.pdf") == "scan"
+    # 접수증·납부서는 이름에 신고인 성명이 있어 예전에는 첨부서류로 짝지어질 수 있었다(2026-10-30).
+    for name in ("가상이님 증여세 신고서 접수증.pdf", "가상이님 증여세 납부서 (12월 31일까지 납부).pdf",
+                 "가상이님_신고서.pdf", "가상이님_신고서 (2).pdf"):
+        with pytest.raises(ValueError):
+            kind(name)
+
+
+def test_scans_are_never_passed_to_the_batch_unsplit(tmp_path, monkeypatch):
+    filing = transfer_filing(tmp_path / "a.01", "가상일")
+    scan = tmp_path / "20261030_155357.pdf"
+    scan.write_bytes(b"%PDF")
+    monkeypatch.setattr(batch, "_run", lambda args: pytest.fail("스캔이 있으면 아무 명령도 부르지 않는다"))
+    with pytest.raises(ValueError, match="hometax.split"):
+        batch.run([filing, scan])
+    with pytest.raises(ValueError, match="먼저 나눠야"):
+        batch.check([filing, scan])
+
+
 @pytest.mark.parametrize("names", [["가상일"], ["가상이", "가상이"]])
 def test_attachment_without_exactly_one_filing_stops_before_submitting(tmp_path, names):
     filings = [transfer_filing(tmp_path / f"{i}.01", name) for i, name in enumerate(names)]

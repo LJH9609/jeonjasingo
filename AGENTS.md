@@ -9,7 +9,7 @@
 ├── 전자신고.cmd · run.pyw         → 실행(더블클릭, 둘 중 아무거나)
 ├── main.py · setup.ps1             → 진입점(양도석사가 인수와 함께 실행)·최초 준비
 ├── submit_ui/                      → 시작 창과 홈택스·위택스·일괄 신고 창(PySide6, .venv)
-├── hometax/                        → 홈택스 브라우저 조작(시스템 Python + Playwright). hometax/AGENTS.md
+├── hometax/                        → 홈택스 브라우저 조작·스캔 나누기(시스템 Python + Playwright·pymupdf). hometax/AGENTS.md
 ├── wetax/                          → 위택스 브라우저 조작(Python + Node). Ego Lite 검증·Chrome 제출
 ├── tests/                          → 가상 자료 검사(pytest, node --test)
 └── docs/                           → 결정 0011·0016, 제출 검증표

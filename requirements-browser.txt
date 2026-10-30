@@ -2,3 +2,13 @@
 playwright==1.62.0
 pywin32==312
 pywinauto==0.6.9
+# 스캔 나누기(hometax.split): PDF와 Windows OCR. Windows 한국어 언어팩도 있어야 한다.
+# Foundation·Foundation.Collections가 빠지면 OCR 결과를 받을 때 멈춘다(2026-10-30 새 가상환경으로 확인).
+pymupdf==1.28.2
+winrt-runtime==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Globalization==3.2.1
+winrt-Windows.Graphics.Imaging==3.2.1
+winrt-Windows.Media.Ocr==3.2.1
+winrt-Windows.Storage.Streams==3.2.1

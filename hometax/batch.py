@@ -5,6 +5,8 @@ py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리�
 
 첨부서류 PDF를 함께 주면(예: `홍길동님_첨부서류.pdf`) 파일 이름에 든 성명으로 양도소득세·증여세 신고 파일과 짝지어,
 그 신고가 접수된 뒤 `hometax.attach`로 제출한다. 짝이 하나로 정해지지 않으면 아무것도 제출하기 전에 멈춘다.
+이름에 「첨부서류」가 없는 PDF는 신고서·첨부서류를 함께 찍은 스캔으로 보고 받지 않는다. 스캔은 일괄 신고 창이
+`hometax.split`으로 나누는 안을 보여 주고 승인받아 나눈 뒤 첨부서류만 이 명령에 넘긴다.
 
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
 5~10분) 홈택스 .01을 신고하고 접수증·납부서를 받는다 → 위택스 납부서를 받는다. 지방소득세는 신고서 없이
@@ -17,6 +19,7 @@ py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리�
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
@@ -24,12 +27,13 @@ from pathlib import Path
 
 WARNING_PREFIX = "경고 확인 필요"  # hometax.conversion.WARNING_PREFIX와 같아야 한다(테스트로 확인)
 FORMS = {"C1163": "양도소득세", "G1015": "증여세", "G1010": "상속세"}  # 01 레코드 서식코드 앞 5자리
+SCAN = "스캔(나눠서 첨부)"
 
 
 @dataclass
 class Item:
     path: str
-    site: str  # "wetax" | "hometax"
+    site: str  # "wetax" | "hometax" | "attach"(첨부서류 PDF) | "scan"(나누기 전 스캔 PDF)
     tax: str
     status: str = "pending"  # submitted | failed | unknown | saved | checked | warning | incomplete
     message: str = ""
@@ -37,9 +41,22 @@ class Item:
     attachments: list = field(default_factory=list)  # 접수 뒤 제출할 첨부서류 PDF 경로
 
 
+def classify_pdf(path: Path) -> Item:
+    """이름에 「첨부서류」가 있으면 첨부서류, 접수증·납부서·나눈 신고서는 받지 않고, 나머지는 나눌 스캔이다.
+    접수증·납부서도 이름에 신고인 성명이 있어 첨부서류로 짝지어질 수 있었다(2026-10-30 확인)."""
+    stem = path.stem
+    if "첨부서류" in stem:
+        return Item(str(path), "attach", "첨부서류")
+    if "접수증" in stem or "납부서" in stem:
+        raise ValueError(f"{path.name}: 홈택스·위택스에서 받은 접수증·납부서는 첨부서류로 내지 않습니다.")
+    if re.search(r"님_신고서(?: \(\d+\))?$", stem):
+        raise ValueError(f"{path.name}: 나눈 신고서 PDF는 홈택스에 내지 않습니다(신고는 .01 파일로 합니다).")
+    return Item(str(path), "scan", SCAN)
+
+
 def classify(path: Path) -> Item:
     if path.suffix.lower() == ".pdf":
-        return Item(str(path), "attach", "첨부서류")
+        return classify_pdf(path)
     if path.suffix.upper() == ".Y13":
         return Item(str(path), "wetax", "지방소득세")
     if path.suffix.lower() == ".01":
@@ -55,6 +72,11 @@ def classify(path: Path) -> Item:
 def plan(paths: list[Path]) -> list[Item]:
     """위택스를 먼저, 홈택스를 뒤에 둔다. 같은 사이트 안에서는 고른 순서를 지킨다. 첨부 PDF는 짝인 신고에 붙인다."""
     items = [classify(path) for path in paths]
+    scans = [Path(item.path).name for item in items if item.site == "scan"]
+    if scans:  # 나누는 안은 사람이 승인해야 하므로 이 명령은 스캔을 나누지 않는다
+        raise ValueError(f"{scans[0]}: 신고서·첨부서류를 함께 찍은 스캔은 먼저 나눠야 합니다. 일괄 신고 창에 넣으면 "
+                         "나누는 안을 보여 주고 나눕니다(명령: py -m hometax.split <스캔.pdf> <신고파일.01...>). "
+                         "이미 나눈 첨부서류라면 이름에 「첨부서류」를 넣으세요(예: 홍길동님_첨부서류.pdf).")
     pair([item for item in items if item.site == "attach"], [item for item in items if item.site == "hometax"])
     return [item for item in items if item.site == "wetax"] + [item for item in items if item.site == "hometax"]
 
