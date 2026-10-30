@@ -13,4 +13,4 @@ npm ci --prefix wetax
 if ($LASTEXITCODE -ne 0) { throw 'wetax npm install failed.' }
 & '.\.venv\Scripts\python.exe' main.py --self-test
 if ($LASTEXITCODE -ne 0) { throw 'Validation failed.' }
-Write-Host 'Ready. Double-click run.pyw to launch.'
+Write-Host 'Ready. Double-click the .cmd launcher or run.pyw to start.'
