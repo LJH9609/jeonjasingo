@@ -3,7 +3,7 @@
 py -m hometax.batch <신고파일...> [--out 저장폴더] [--wait 분]
 py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
 
-첨부서류 PDF를 함께 주면(예: `홍길동님_첨부서류.pdf`) 파일 이름에 든 성명으로 양도소득세 신고 파일과 짝지어,
+첨부서류 PDF를 함께 주면(예: `홍길동님_첨부서류.pdf`) 파일 이름에 든 성명으로 양도소득세·증여세 신고 파일과 짝지어,
 그 신고가 접수된 뒤 `hometax.attach`로 제출한다. 짝이 하나로 정해지지 않으면 아무것도 제출하기 전에 멈춘다.
 
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
@@ -60,20 +60,20 @@ def plan(paths: list[Path]) -> list[Item]:
 
 
 def pair(pdfs: list[Item], filings: list[Item]) -> None:
-    """첨부 PDF마다 파일 이름에 성명이 든 양도소득세 신고 파일 하나를 찾는다. 없거나 여럿이면 멈춘다."""
+    """첨부 PDF마다 파일 이름에 성명이 든 양도소득세·증여세 신고 파일 하나를 찾는다. 없거나 여럿이면 멈춘다."""
     if not pdfs:
         return
     from . import attach  # 브라우저 모듈을 끌어오므로 첨부가 있을 때만 읽는다(화면용 .venv에는 Playwright가 없다)
     named = []
     for item in filings:
-        if item.tax == "양도소득세":
+        if item.tax in ("양도소득세", "증여세"):
             named.append((attach.taxpayer_name(Path(item.path)), item))
     for pdf in pdfs:
         name = Path(pdf.path).name
         matches = [item for person, item in named if person in name]
         if len(matches) != 1:
             found = "없습니다" if not matches else "여럿입니다"
-            raise ValueError(f"{name}: 파일 이름의 성명과 맞는 양도소득세 신고 파일이 {found}. "
+            raise ValueError(f"{name}: 파일 이름의 성명과 맞는 양도소득세·증여세 신고 파일이 {found}. "
                              "첨부서류 이름에 신고인 성명을 넣고(예: 홍길동님_첨부서류.pdf) 그 사람의 신고 파일을 함께 넣으세요.")
         matches[0].attachments.append(pdf.path)
     for item in filings:

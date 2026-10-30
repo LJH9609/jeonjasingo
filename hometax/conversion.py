@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import checkpoint, credentials, login as login_module, popups, runlog
-from .amounts import file_amounts, transfer_installment
+from .amounts import file_amounts, installment
 from .browser import hometax_page
 from .login import login
 from .receipt_name import rename_receipt
@@ -264,7 +264,9 @@ def _validation_finished(page, filing: Path, before: str, started_at: float, obs
             raise RuntimeError("형식검증 오류: 내용검증할 자료가 없습니다. 홈택스 화면의 형식검증 오류내용을 확인하세요.")
     if not _shows_file(body, filing) or DONE_TEXT not in body:
         return False
-    old_result = _shows_file(before, filing) and DONE_TEXT in before
+    # 다른 파일의 완료 결과가 남아 있어도 예전 결과다. 그 화면에 이 파일 이름만 올라가도 완료로 보면 검증 없이
+    # 앞 파일의 제출 목록을 읽는다(2026-10-30 증여세 2건 연속 검증 실측).
+    old_result = DONE_TEXT in before
     if observed and all(isinstance(o, str) for o in observed):  # 재검증 확인만 누르고 진행은 못 본 경우
         return body not in observed
     return bool(observed) if old_result else body != before
@@ -468,7 +470,7 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
         print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
         checkpoint.mark_submitted(state, sha256, receipt_no)
         page.get_by_text("닫기", exact=True).filter(visible=True).last.click()
-        expected = 2 if (transfer_installment(filing) or 0) > 0 else None
+        expected = 2 if (installment(filing) or 0) > 0 else None
         return _save_receipts(page, receipt_no, out_dir, bool(row.payable), expected)
 
 
@@ -578,7 +580,8 @@ def _open_report(page, row, index: int, slip: int = 0, info: dict | None = None)
     if report is not None:
         return report
     layer = _payment_list(page)
-    slips = layer.locator("img[alt='납부서']")
+    # 양도소득세 목록은 납부서 이미지, 증여세 목록은 줄마다 「보기」 버튼이다(2026-10-30 증여세 분납 실측).
+    slips = layer.locator("img[alt='납부서'], tbody button:has-text('보기')")
     # 목록 틀이 먼저 뜨고 줄은 나중에 그려진다(2026-10-29 실측: 뜬 직후 0줄, 0.5초 뒤 2줄).
     # 뜬 직후에 세면 0줄을 1장으로 보고 분납 2회차 납부서를 놓친다. 줄 수가 잠깐 그대로일 때 센다.
     if info is not None:

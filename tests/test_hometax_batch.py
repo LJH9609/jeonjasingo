@@ -101,12 +101,23 @@ def test_attachments_pair_with_the_filing_by_name_in_the_pdf(tmp_path):
     assert [(Path(i.path).name, i.attachments) for i in items] == [("a.01", []), ("b.01", [str(pdf)])]
 
 
+def test_attachment_pairs_with_a_gift_filing_by_donee_name(tmp_path):
+    transfer = transfer_filing(tmp_path / "a.01", "가상일")
+    gift = tmp_path / "b.01"
+    gift.write_bytes(b"01G101500" + b"9001011234567" + b" " * 66 + b"\r\n"
+                     + b"02G101500" + b"9001011234567" + "가상이".encode("cp949").ljust(30) + b"\r\n")
+    pdf = tmp_path / "가상이님_첨부서류.pdf"
+    pdf.write_bytes(b"%PDF")
+    items = batch.plan([transfer, gift, pdf])
+    assert [(i.tax, i.attachments) for i in items] == [("양도소득세", []), ("증여세", [str(pdf)])]
+
+
 @pytest.mark.parametrize("names", [["가상일"], ["가상이", "가상이"]])
 def test_attachment_without_exactly_one_filing_stops_before_submitting(tmp_path, names):
     filings = [transfer_filing(tmp_path / f"{i}.01", name) for i, name in enumerate(names)]
     pdf = tmp_path / "가상이님_첨부서류.pdf"
     pdf.write_bytes(b"%PDF")
-    with pytest.raises(ValueError, match="양도소득세 신고 파일이"):
+    with pytest.raises(ValueError, match="양도소득세·증여세 신고 파일이"):
         batch.plan([*filings, pdf])
 
 

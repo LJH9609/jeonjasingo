@@ -8,7 +8,8 @@ py -m hometax.attach <세목> <신고파일.01> <첨부.pdf...> [--receipt 접�
 - 조회된 행의 접수번호와 주민등록번호 앞 6자리가 맞아야 첨부한다. 부속서류 칸이 이미 「제출내역보기」이거나
   이 도구의 첨부 이력이 있으면 다시 내지 않는다(추가 제출은 사람이 홈택스 제출내역에서 한다).
 - --check: 파일을 올려 표에 뜬 것까지 확인하고 제출하지 않고 창을 닫는다.
-- 증여세·상속세 화면은 아직 실측하지 않았다.
+- 증여세: 증여세 메뉴에서 열면 세목이 증여세로 골라지고 조회 화면 요소가 양도소득세와 같다(2026-10-30 실측,
+  조회 결과 행·첨부 창은 미실측). 상속세는 미실측.
 """
 from __future__ import annotations
 
@@ -26,7 +27,12 @@ LIMIT = 50 * 1024 * 1024  # 한 번 제출 한도(화면 안내 「50M로 제한
 LIST = "mf_txppWframe_UTERNAAZ0Z41_wframe_"  # 부속서류 제출 목록 화면(2026-10-29 실측)
 POPUP_URL = "UTERNAAZ42"  # 「첨부하기」가 여는 신고 부속서류제출 창
 DONE = "부속서류 제출이 완료"  # 제출 뒤 브라우저 알림, 확인하면 창이 닫힌다
-_MASK = re.compile(r"\d{6}-?[1-8]\d{6}")
+_MASK = re.compile(r"\d{6}-?(?:[1-8]\d{6}|\*{7})")  # 화면이 가린 「앞 6자리-*******」도 앞자리를 남기지 않는다(2026-10-30)
+
+
+def masked(text: str) -> str:
+    """조회 줄을 화면·기록에 낼 때 주민등록번호(가려진 것 포함)를 빼고 공백을 정리한다."""
+    return " ".join(_MASK.sub("", text).split())
 
 
 def taxpayer_id(filing: Path) -> str:
@@ -38,14 +44,21 @@ def taxpayer_id(filing: Path) -> str:
     return value.decode("ascii")
 
 
+# 서식코드 → (레코드 구분, 성명 바이트 범위). 증여세 01 레코드의 성명은 세무대리인이므로 02 레코드의 수증자 성명을
+# 쓴다(양도석사 gift_filing L02: 수증자 주민등록번호 13 뒤 성명 30, 2026-10-30 실제 파일 대조).
+_NAME_AT = {b"C116300": (b"01", 71, 101), b"G101500": (b"02", 22, 52)}
+
+
 def taxpayer_name(filing: Path) -> str:
-    """양도소득세 신고 파일 01 레코드의 성명(72~101바이트, CP949). 첨부 PDF를 파일 이름으로 짝지을 때 쓴다."""
-    record = next((line for line in filing.read_bytes().splitlines() if line[:2] == b"01"), b"")
-    if record[2:9] != b"C116300":
-        raise ValueError(f"{filing.name}: 첨부서류 자동 제출은 양도소득세 신고 파일만 됩니다.")
-    name = record[71:101].decode("cp949", "replace").strip()
+    """신고인 성명(CP949). 첨부 PDF를 파일 이름으로 짝지을 때 쓴다. 양도소득세·증여세(기본세율) 파일만 안다."""
+    records = {line[:2]: line for line in reversed(filing.read_bytes().splitlines())}
+    form = records.get(b"01", b"")[2:9]
+    if form not in _NAME_AT:
+        raise ValueError(f"{filing.name}: 첨부서류 자동 제출은 양도소득세·증여세 신고 파일만 됩니다.")
+    kind, start, end = _NAME_AT[form]
+    name = records.get(kind, b"")[start:end].decode("cp949", "replace").strip()
     if not name:
-        raise ValueError(f"{filing.name}: 01 레코드에서 성명을 읽지 못했습니다.")
+        raise ValueError(f"{filing.name}: {kind.decode()} 레코드에서 성명을 읽지 못했습니다.")
     return name
 
 
@@ -136,7 +149,7 @@ def attach(tax: str, filing: Path, pdfs: list[Path], receipt_no: str | None = No
             print("STEP 부속서류 조회", flush=True)
             row = _lookup(page, tax, rrn, receipt_no)
             text = row.inner_text()
-            print("  " + _MASK.sub("", " ".join(text.split())), flush=True)
+            print("  " + masked(text), flush=True)
             if row_state(text, receipt_no, front) == "done":
                 raise RuntimeError("이 신고에는 이미 부속서류를 냈습니다(제출내역보기). 추가 제출은 홈택스 제출내역에서 하세요.")
             print("STEP 첨부 파일 올리기", flush=True)
@@ -163,7 +176,13 @@ def attach(tax: str, filing: Path, pdfs: list[Path], receipt_no: str | None = No
             _mark(state, receipt_no, "submitting", pdfs)
             print("STEP 부속서류 제출", flush=True)
             popup.locator("input[value='부속서류 제출하기']").first.click()
-            c._wait_until(lambda: popup.is_closed() or bool(messages), 300, "부속서류 제출 결과")
+            def answered() -> bool:
+                # 동기 Playwright는 브라우저를 부르는 동안에만 알림 이벤트를 처리한다. sleep만 하며 기다리면
+                # 완료 알림이 떠 있는 채 멈춘다(2026-10-30 증여세 실측). 본 화면에서 잠깐 기다려 이벤트를 돌린다.
+                page.wait_for_timeout(300)
+                return popup.is_closed() or bool(messages)
+
+            c._wait_until(answered, 300, "부속서류 제출 결과")
             if messages and DONE not in messages[-1]:
                 raise RuntimeError(f"부속서류 제출 알림: {messages[-1]}")
             # 완료 알림을 확인하면 창이 닫힌다. 목록을 다시 조회해 「제출내역보기」로 바뀌었는지 본다.

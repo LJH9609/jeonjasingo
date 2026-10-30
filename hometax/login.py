@@ -52,7 +52,7 @@ def _open_id_login(page, user_id: str, password: str) -> None:
     tab = page.get_by_role("button", name="아이디 로그인", exact=True)
     if not tab.is_visible():
         page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
-    tab.click()
+    _show_id_form(page, tab)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
     page.locator("input[id$='_iptUserPw']:visible").first.fill(password)
     submit = page.get_by_role("button", name="로그인", exact=True).filter(visible=True)
@@ -61,6 +61,25 @@ def _open_id_login(page, user_id: str, password: str) -> None:
     # 로그인 뒤 메인 화면의 장시간 연결 때문에 클릭 자체가 시간 초과여도
     # 로그인은 성공한 경우가 있었다. 완료는 아래 상태 폴링으로 판단한다.
     submit.click(no_wait_after=True)
+
+
+TAB_TRIES, TAB_WAIT = 6, 3.0  # 「아이디 로그인」 탭을 누르는 횟수와 한 번에 아이디 칸을 기다리는 초
+
+
+def _show_id_form(page, tab) -> None:
+    """탭을 누르고 아이디 칸이 보일 때까지 기다린다. 안 보이면 다시 누른다.
+
+    Chrome을 새로 띄운 직후에는 홈택스 스크립트가 버튼에 붙기 전이라 클릭이 무시되고 「공동·금융 인증」 탭이
+    그대로 남는다(2026-10-30 실측). 한 번 누르고 아이디 칸을 30초 기다리던 때는 그대로 멈췄다."""
+    field = page.locator("input[id$='_iptUserId']:visible")
+    for _ in range(TAB_TRIES):
+        tab.click()
+        deadline = time.monotonic() + TAB_WAIT
+        while time.monotonic() < deadline:
+            if field.count():
+                return
+            page.wait_for_timeout(250)
+    raise RuntimeError("「아이디 로그인」 탭을 눌러도 아이디 로그인 칸이 열리지 않습니다. 전용 Chrome 화면을 확인하세요.")
 
 
 NOTICE_GRACE = 3.0  # 규칙에 없는 알림이 이만큼 계속 떠 있으면 기다리지 않고 멈춘다(초)

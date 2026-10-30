@@ -63,7 +63,7 @@ def test_transfer_amounts_come_from_the_total_row(tmp_path):
 
 
 def test_transfer_installment_is_read_from_the_total_row(tmp_path):
-    from hometax.amounts import transfer_installment
+    from hometax.amounts import installment as transfer_installment
 
     def row(area: str, rate: str, split: int) -> bytes:
         return amount_record("C116300" + area + rate, {(199, 212): split}, 450)
@@ -73,3 +73,16 @@ def test_transfer_installment_is_read_from_the_total_row(tmp_path):
     assert transfer_installment(transfer) == 12_345_678
     transfer.write_bytes(b"01G101500\r\n")
     assert transfer_installment(transfer) is None
+
+
+def test_gift_installment_is_read_from_record_03(tmp_path):
+    # 2026-10-30 증여세 분납 신고: 03 레코드 분납_금액 429~441바이트(양도석사 gift_filing L03, 실제 파일 대조).
+    from hometax.amounts import installment
+    gift = tmp_path / "증여.01"
+    gift.write_bytes(b"01G101500\r\n" + amount_record("G101500", {(428, 441): 14_550_000}, 550) + b"\r\n")
+    assert installment(gift) == 14_550_000
+    gift.write_bytes(b"01G101500\r\n" + amount_record("G101500", {(428, 441): 0}, 550) + b"\r\n")
+    assert installment(gift) == 0
+    estate = tmp_path / "상속.01"
+    estate.write_bytes(amount_record("G101000", {}, 700))
+    assert installment(estate) is None

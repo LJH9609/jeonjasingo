@@ -31,6 +31,25 @@ def test_old_validation_does_not_become_new_just_because_time_passed(monkeypatch
     assert not conversion._validation_finished(Page(), filing, text, conversion.time.monotonic() - 100)
 
 
+def test_previous_file_done_text_is_not_taken_as_this_file_result(monkeypatch):
+    # 2026-10-30 실측: 앞 파일(가상일) 검증 완료 화면에 다음 파일(가상이) 이름만 올라가자 바로 완료로 판정했다.
+    filing = Path("가상이.01")
+    before = "가상일.01 [내용검증하기]가 완료 되었습니다"
+    after = "가상이.01 " + before
+    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
+    monkeypatch.setattr(conversion, "_confirm_notice", lambda *args: False)
+
+    class Page:
+        def locator(self, selector):
+            return self
+
+        def inner_text(self):
+            return after
+
+    assert not conversion._validation_finished(Page(), filing, before, conversion.time.monotonic())
+    assert conversion._validation_finished(Page(), filing, before, conversion.time.monotonic(), [True])
+
+
 def test_submit_requires_binding_to_a_verified_file_before_any_button_click(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     filing = tmp_path / "synthetic.01"
@@ -349,6 +368,47 @@ def test_transfer_payment_list_reports_how_many_slips(monkeypatch):
     info = {}
     assert conversion._open_report(page, row, 1, 0, info) is report
     assert clicked == ["view", "slip-first", "close"] and info == {"slips": 2}
+
+
+def test_gift_payment_list_uses_view_buttons_instead_of_slip_images(monkeypatch):
+    # 2026-10-30 증여세 분납 실측: 목록 줄마다 「보기」 버튼이고 납부서 이미지가 없어 0줄로 세고 멈췄다.
+    clicked = []
+    report = object()
+
+    class Element:
+        def __init__(self, name, count):
+            self.name, self._count = name, count
+
+        def nth(self, index):
+            return self
+
+        def click(self, **kwargs):
+            clicked.append(self.name)
+
+        def count(self):
+            return self._count
+
+        @property
+        def first(self):
+            return self
+
+    class Layer:
+        def locator(self, selector):
+            if "닫기" in selector:
+                return Element("close", 1)
+            return Element("slip", 2 if "button:has-text('보기')" in selector else 0)
+
+    @contextmanager
+    def popup(**kwargs):
+        yield SimpleNamespace(value=report)
+
+    page = SimpleNamespace(context=SimpleNamespace(pages=[], expect_page=popup))
+    monkeypatch.setattr(conversion, "_payment_list", lambda page: Layer())
+    monkeypatch.setattr(conversion.time, "sleep", lambda seconds: None)
+    row = SimpleNamespace(locator=lambda selector: Element("view", 1))
+    info = {}
+    assert conversion._open_report(page, row, 1, 1, info) is report
+    assert clicked == ["view", "slip", "close"] and info == {"slips": 2}
 
 
 def test_payment_list_rows_are_counted_after_they_are_drawn(monkeypatch):
