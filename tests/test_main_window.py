@@ -38,7 +38,8 @@ def test_open_fills_the_file_of_each_dialog(tmp_path, monkeypatch):
     assert window.open("hometax", "증여세") is hometax  # 같은 세목은 같은 창
     assert window.open("wetax", files=[local]).path.text() == str(local)
     batch = window.open("batch", files=[local, filing, local])
-    assert [str(p) for p in batch.paths()] == [str(local), str(filing)]
+    # 신고인 성명을 못 읽는 가상 파일이라 사람마다 묶지 못하고 .01부터 칸을 하나씩 잡는다. 같은 파일은 한 번만 넣는다.
+    assert [box.paths() for box in batch.boxes] == [[filing], [local]]
     for dialog in (hometax, window.wetax_dialog, batch):
         dialog.close()
     window.close()
@@ -61,12 +62,31 @@ def test_dropped_files_are_sorted_by_their_form_code_not_their_name(tmp_path, mo
     folder.mkdir()
     _drop(window, [transfer, gift, inherit, local, empty, other, folder])
     batch = window.batch_dialog
-    assert [batch.files.item(i).text().split("]")[0] + "]" for i in range(batch.files.count())] == [
+    assert [box.files.item(0).text().split("]")[0] + "]" for box in batch.boxes] == [
         "[양도소득세]", "[증여세]", "[상속세]", "[지방소득세]"]
     assert batch.paths() == [transfer, gift, inherit, local]
     assert len(told) == 1 and all(name in told[0] for name in ("빈파일.01", "모름.Y11", "폴더"))
     _drop(batch, [transfer, local])  # 일괄 신고 창에 다시 놓아도 겹치지 않는다
     assert batch.paths() == [transfer, gift, inherit, local]
+    batch.close()
+    window.close()
+
+
+def test_dropped_filings_of_two_people_fill_one_box_each(tmp_path, monkeypatch):
+    # 양도석사·시작 창이 넘긴 여러 사람의 파일: .01마다 칸 하나, .Y13은 같은 신고인의 양도소득세 칸(2026-10-31).
+    _app()
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    window = MainWindow()
+    rrn = b"9001011234567"  # 가상 번호
+    names = {}
+    for name in ("가상일", "가상이"):
+        names[name] = (_filing(tmp_path, f"양도_{name}.01", b"01C116300" + rrn + b" " * 49 + name.encode("cp949").ljust(30)),
+                       _filing(tmp_path, f"지방소득세_{name}.Y13", b"01C116300" + b" " * 28 + b"\r\n02C116300" + rrn
+                               + name.encode("cp949").ljust(30)))
+    _drop(window, [names["가상이"][1], names["가상일"][0], names["가상일"][1], names["가상이"][0]])
+    batch = window.batch_dialog
+    assert [box.paths() for box in batch.boxes] == [list(names["가상일"]), list(names["가상이"])]
+    assert [box.title() for box in batch.boxes] == ["칸 1 · 가상일 양도소득세", "칸 2 · 가상이 양도소득세"]
     batch.close()
     window.close()
 

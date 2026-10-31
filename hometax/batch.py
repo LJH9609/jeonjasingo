@@ -1,12 +1,13 @@
 """홈택스·위택스 신고 파일 여러 개를 한 번에 신고하고 접수증·납부서를 받는다.
 
-py -m hometax.batch <신고파일...> [--out 저장폴더] [--wait 분]
-py -m hometax.batch --check <신고파일...>   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
+py -m hometax.batch <신고파일...> [--attach <신고파일.01> <첨부서류.pdf>]... [--out 저장폴더] [--wait 분]
+py -m hometax.batch --check <신고파일...> [--attach ...]   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
 
-첨부서류 PDF를 함께 주면(예: `홍길동님_첨부서류.pdf`) 파일 이름에 든 성명으로 양도소득세·증여세 신고 파일과 짝지어,
-그 신고가 접수된 뒤 `hometax.attach`로 제출한다. 짝이 하나로 정해지지 않으면 아무것도 제출하기 전에 멈춘다.
-이름에 「첨부서류」가 없는 PDF는 신고서·첨부서류를 함께 찍은 스캔으로 보고 받지 않는다. 스캔은 일괄 신고 창이
-`hometax.split`으로 나누는 안을 보여 주고 승인받아 나눈 뒤 첨부서류만 이 명령에 넘긴다.
+첨부서류 PDF는 --attach로 낼 신고 파일과 짝지어 준다. 일괄 신고 창은 같은 칸의 신고 파일과 짝짓는다(2026-10-31
+사용자 지시: 파일 이름의 성명으로 짝짓지 않는다). 그 신고가 접수된 뒤 `hometax.attach`로 제출한다. 짝인 신고 파일이
+이번 일괄 신고의 양도소득세·증여세 신고가 아니거나, 이름에 「첨부서류」가 없거나(나누기 전 스캔), 이름에 다른 사람의
+성명이 보이면 아무것도 제출하기 전에 멈춘다. 스캔은 일괄 신고 창이 `hometax.split`으로 나누는 안을 보여 주고
+승인받아 나눈 뒤 첨부서류만 이 명령에 넘긴다.
 
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
 5~10분) 홈택스 .01을 신고하고 접수증·납부서를 받는다 → 위택스 납부서를 받는다. 지방소득세는 신고서 없이
@@ -28,6 +29,15 @@ from pathlib import Path
 WARNING_PREFIX = "경고 확인 필요"  # hometax.conversion.WARNING_PREFIX와 같아야 한다(테스트로 확인)
 FORMS = {"C1163": "양도소득세", "G1015": "증여세", "G1010": "상속세"}  # 01 레코드 서식코드 앞 5자리
 SCAN = "스캔(나눠서 첨부)"
+ATTACH_TAXES = ("양도소득세", "증여세")  # 첨부서류를 자동으로 내는 세목(hometax.attach). 상속세는 미실측
+# 신고인 성명 위치: (확장자, 01 레코드 서식코드) → (레코드 구분, 바이트 범위). 증여세 .01의 01 레코드 성명은 세무대리인이라
+# 02 레코드의 수증자 성명을 쓴다(양도석사 gift_filing L02, 2026-10-30 실제 파일 대조). 위택스 .Y13도 02 레코드의
+# 주민등록번호 뒤 30바이트다(2026-10-31 실제 파일 대조).
+NAME_AT = {(".01", b"C116300"): (b"01", 71, 101), (".01", b"G101500"): (b"02", 22, 52),
+           (".y13", b"C116300"): (b"02", 22, 52)}
+SCAN_FIRST = ("{name}: 신고서·첨부서류를 함께 찍은 스캔은 먼저 나눠야 합니다. 일괄 신고 창의 칸에 넣으면 나누는 안을 "
+              "보여 주고 나눕니다(명령: py -m hometax.split <스캔.pdf> <신고파일.01>). 이미 나눈 첨부서류라면 이름에 "
+              "「첨부서류」를 넣으세요(예: 홍길동님_첨부서류.pdf).")
 
 
 @dataclass
@@ -69,35 +79,81 @@ def classify(path: Path) -> Item:
     raise ValueError(f"{path.name}: 홈택스(.01)·위택스(.Y13) 신고 파일이 아닙니다.")
 
 
-def plan(paths: list[Path]) -> list[Item]:
-    """위택스를 먼저, 홈택스를 뒤에 둔다. 같은 사이트 안에서는 고른 순서를 지킨다. 첨부 PDF는 짝인 신고에 붙인다."""
+def taxpayer_name(filing: Path) -> str:
+    """신고인 성명(CP949). 양도소득세·증여세 .01과 지방소득세 .Y13만 안다. 일괄 신고 창이 칸의 신고인을 정하고,
+    첨부서류 이름에 다른 사람의 성명이 있는지 볼 때 쓴다."""
+    records = {line[:2]: line for line in reversed(filing.read_bytes().splitlines())}
+    where = NAME_AT.get((filing.suffix.lower(), records.get(b"01", b"")[2:9]))
+    if where is None:
+        raise ValueError(f"{filing.name}: 신고인 성명은 양도소득세·증여세 신고 파일(.01)과 "
+                         "지방소득세 신고 파일(.Y13)에서만 읽습니다.")
+    kind, start, end = where
+    name = records.get(kind, b"")[start:end].decode("cp949", "replace").strip()
+    if not name:
+        raise ValueError(f"{filing.name}: {kind.decode()} 레코드에서 성명을 읽지 못했습니다.")
+    return name
+
+
+def named_other(pdf: Path, owner: str, others=()) -> str:
+    """PDF 이름에 보이는 다른 사람의 성명. 이름 앞의 「○○○님」이 신고인이 아니거나, 신고인 대신 다른 신고인(others)의
+    성명이 들어 있으면 그 성명을 준다. 칸(짝)을 잘못 고른 첨부서류를 제출 전에 잡는다. 성명이 안 보이면 빈 문자열."""
+    stem = pdf.stem
+    lead = re.match(r"\s*([가-힣]{2,5})님", stem)
+    if lead:
+        return "" if lead.group(1) == owner else lead.group(1)
+    if owner and owner in stem:
+        return ""
+    return next((name for name in others if name and name != owner and name in stem), "")
+
+
+def plan(paths: list[Path], pairs=()) -> list[Item]:
+    """위택스를 먼저, 홈택스를 뒤에 둔다. 같은 사이트 안에서는 고른 순서를 지킨다. pairs((신고 파일, 첨부서류))의
+    첨부서류는 그 신고에 붙인다. 짝 없이 준 PDF는 받지 않는다."""
     items = [classify(path) for path in paths]
-    scans = [Path(item.path).name for item in items if item.site == "scan"]
-    if scans:  # 나누는 안은 사람이 승인해야 하므로 이 명령은 스캔을 나누지 않는다
-        raise ValueError(f"{scans[0]}: 신고서·첨부서류를 함께 찍은 스캔은 먼저 나눠야 합니다. 일괄 신고 창에 넣으면 "
-                         "나누는 안을 보여 주고 나눕니다(명령: py -m hometax.split <스캔.pdf> <신고파일.01...>). "
-                         "이미 나눈 첨부서류라면 이름에 「첨부서류」를 넣으세요(예: 홍길동님_첨부서류.pdf).")
-    pair([item for item in items if item.site == "attach"], [item for item in items if item.site == "hometax"])
+    for item in items:
+        name = Path(item.path).name
+        if item.site == "scan":  # 나누는 안은 사람이 승인해야 하므로 이 명령은 스캔을 나누지 않는다
+            raise ValueError(SCAN_FIRST.format(name=name))
+        if item.site == "attach":
+            raise ValueError(f"{name}: 첨부서류는 낼 신고 파일과 짝지어 줍니다(--attach <신고파일.01> <첨부서류.pdf>). "
+                             "일괄 신고 창에서는 그 신고 파일과 같은 칸에 넣으세요.")
+    pair(list(pairs), [item for item in items if item.site == "hometax"])
     return [item for item in items if item.site == "wetax"] + [item for item in items if item.site == "hometax"]
 
 
-def pair(pdfs: list[Item], filings: list[Item]) -> None:
-    """첨부 PDF마다 파일 이름에 성명이 든 양도소득세·증여세 신고 파일 하나를 찾는다. 없거나 여럿이면 멈춘다."""
-    if not pdfs:
+def pair(pairs: list[tuple[Path, Path]], filings: list[Item]) -> None:
+    """짝마다 첨부서류를 그 신고 파일에 붙인다. 신고 파일은 이번 일괄 신고의 양도소득세·증여세 신고여야 하고, 첨부서류는
+    이름에 「첨부서류」가 있어야 하며(나누기 전 스캔·접수증·납부서가 아님), 이름에 다른 사람의 성명이 보이면 멈춘다."""
+    if not pairs:
         return
     from . import attach  # 브라우저 모듈을 끌어오므로 첨부가 있을 때만 읽는다(화면용 .venv에는 Playwright가 없다)
-    named = []
-    for item in filings:
-        if item.tax in ("양도소득세", "증여세"):
-            named.append((attach.taxpayer_name(Path(item.path)), item))
-    for pdf in pdfs:
-        name = Path(pdf.path).name
-        matches = [item for person, item in named if person in name]
-        if len(matches) != 1:
-            found = "없습니다" if not matches else "여럿입니다"
-            raise ValueError(f"{name}: 파일 이름의 성명과 맞는 양도소득세·증여세 신고 파일이 {found}. "
-                             "첨부서류 이름에 신고인 성명을 넣고(예: 홍길동님_첨부서류.pdf) 그 사람의 신고 파일을 함께 넣으세요.")
-        matches[0].attachments.append(pdf.path)
+
+    def owner(item: Item) -> str:
+        try:
+            return taxpayer_name(Path(item.path))
+        except ValueError:
+            return ""
+
+    owners = {item.path: owner(item) for item in filings if item.tax in ATTACH_TAXES}
+    by_path = {Path(item.path).resolve(): item for item in filings}
+    used = set()
+    for filing, pdf in pairs:
+        item = by_path.get(filing.resolve())
+        if item is None:
+            raise ValueError(f"{pdf.name}: 짝인 신고 파일 {filing.name}이 이번 일괄 신고에 없습니다.")
+        if item.tax not in ATTACH_TAXES:
+            raise ValueError(f"{pdf.name}: {item.tax} 신고에는 첨부서류를 자동으로 내지 않습니다.")
+        if classify(pdf).site == "scan":
+            raise ValueError(SCAN_FIRST.format(name=pdf.name))
+        if pdf.resolve() in used:
+            raise ValueError(f"{pdf.name}: 같은 첨부서류를 두 신고에 짝지었습니다.")
+        used.add(pdf.resolve())
+        name = owners[item.path] or taxpayer_name(Path(item.path))  # 못 읽으면 사유를 내고 멈춘다
+        other = named_other(pdf, name, [person for path, person in owners.items() if path != item.path])
+        if other:
+            raise ValueError(f"{pdf.name}: 파일 이름의 성명({other})이 짝인 신고 파일의 신고인({name})과 다릅니다. "
+                             "그 사람의 신고 파일과 짝지으세요.")
+        item.attachments.append(str(pdf))
     for item in filings:
         if item.attachments:
             attach.check_files([Path(p) for p in item.attachments])
@@ -124,8 +180,8 @@ def _run(args: list[str]) -> tuple[int, dict | None, str]:
     return process.wait(), result, error
 
 
-def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20) -> list[Item]:
-    items = plan(paths)
+def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20, pairs=()) -> list[Item]:
+    items = plan(paths, pairs)
     total = len(items)
     for index, item in enumerate(items, 1):
         path = Path(item.path)
@@ -193,9 +249,9 @@ def check_command(item: Item) -> list[str]:
     return ["hometax.conversion", "prepare", item.tax, item.path]
 
 
-def check(paths: list[Path]) -> list[Item]:
+def check(paths: list[Path], pairs=()) -> list[Item]:
     """`--check`: 신고 직전(검증 통과·미제출 한 건)까지만 확인한다. 제출·납부서 명령은 부르지 않는다."""
-    items = plan(paths)
+    items = plan(paths, pairs)
     total = len(items)
     for index, item in enumerate(items, 1):
         site = "위택스" if item.site == "wetax" else "홈택스"
@@ -221,22 +277,28 @@ def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     out_dir, wait, check_only = None, 20.0, False
     paths: list[Path] = []
+    pairs: list[tuple[Path, Path]] = []
     rest = list(argv)
     while rest:
         arg = rest.pop(0)
+        if arg in ("--out", "--wait", "--attach") and len(rest) < (2 if arg == "--attach" else 1):
+            print(__doc__)
+            return 2
         if arg == "--out":
             out_dir = Path(rest.pop(0))
         elif arg == "--wait":
             wait = float(rest.pop(0))
         elif arg == "--check":
             check_only = True
+        elif arg == "--attach":
+            pairs.append((Path(rest.pop(0)), Path(rest.pop(0))))
         else:
             paths.append(Path(arg))
     if not paths:
         print(__doc__)
         return 2
     try:
-        items = check(paths) if check_only else run(paths, out_dir, wait)
+        items = check(paths, pairs) if check_only else run(paths, out_dir, wait, pairs)
     except (OSError, ValueError) as exc:
         print(f"ERROR {exc}")
         return 1

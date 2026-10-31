@@ -92,24 +92,110 @@ def transfer_filing(path, name):
     return path
 
 
-def test_attachments_pair_with_the_filing_by_name_in_the_pdf(tmp_path):
+def gift_filing(path, name):
+    """02 레코드 23~52바이트에 수증자 성명을 둔 가상 증여세 신고 파일(01 레코드 성명은 세무대리인)."""
+    path.write_bytes(b"01G101500" + b"9001011234567" + b" " * 36 + "대리인".encode("cp949").ljust(30) + b"\r\n"
+                     + b"02G101500" + b"9001011234567" + name.encode("cp949").ljust(30) + b"1165010100\r\n")
+    return path
+
+
+def local_filing(path, name):
+    """02 레코드 23~52바이트에 신고인 성명을 둔 가상 위택스 신고 파일(01 레코드 38바이트께는 세무대리인)."""
+    path.write_bytes(b"01C116300" + b" " * 28 + "대리인".encode("cp949").ljust(30) + b"\r\n"
+                     + b"02C116300" + b"9001011234567" + name.encode("cp949").ljust(30) + b"\r\n")
+    return path
+
+
+def pdf(path):
+    path.write_bytes(b"%PDF")
+    return path
+
+
+def test_taxpayer_name_reads_transfer_gift_and_local_filings(tmp_path):
+    assert batch.taxpayer_name(transfer_filing(tmp_path / "t.01", "가상일")) == "가상일"
+    assert batch.taxpayer_name(gift_filing(tmp_path / "g.01", "가상이")) == "가상이"  # 01 레코드의 대리인이 아니다
+    assert batch.taxpayer_name(local_filing(tmp_path / "l.Y13", "가상삼")) == "가상삼"
+
+
+def test_taxpayer_name_stops_for_unsupported_or_blank_forms(tmp_path):
+    estate = tmp_path / "estate.01"
+    estate.write_bytes(b"01G101000" + b"9001011234567" + b"\r\n")
+    with pytest.raises(ValueError, match="양도소득세·증여세"):
+        batch.taxpayer_name(estate)
+    with pytest.raises(ValueError, match="성명을 읽지 못했습니다"):
+        batch.taxpayer_name(transfer_filing(tmp_path / "t.01", ""))
+
+
+@pytest.mark.parametrize("name, owner, others, found", [
+    ("가상일님_첨부서류.pdf", "가상일", [], ""),
+    ("첨부서류.pdf", "가상일", ["가상이"], ""),
+    ("20261030_155357.pdf", "가상일", ["가상이"], ""),
+    ("가상이님_첨부서류.pdf", "가상일", [], "가상이"),  # 짝이 아닌 사람의 「○○○님」
+    ("가상이 첨부서류.pdf", "가상일", ["가상이"], "가상이"),  # 다른 신고인 성명만 들어 있다
+    ("가상일 가상이 첨부서류.pdf", "가상일", ["가상이"], ""),  # 신고인 성명이 있으면 짝이 맞다
+])
+def test_named_other_spots_another_persons_name_in_the_pdf_name(name, owner, others, found):
+    assert batch.named_other(Path(name), owner, others) == found
+
+
+def test_attachments_go_to_the_filing_they_are_paired_with(tmp_path):
     first = transfer_filing(tmp_path / "a.01", "가상일")
+    second = gift_filing(tmp_path / "b.01", "가상일")  # 같은 사람의 다른 세목: 짝은 이름이 아니라 지정으로 정한다
+    paper = pdf(tmp_path / "첨부서류.pdf")
+    items = batch.plan([first, second], [(second, paper)])
+    assert [(Path(i.path).name, i.attachments) for i in items] == [("a.01", []), ("b.01", [str(paper)])]
+
+
+@pytest.mark.parametrize("case, message", [
+    ("loose", "짝지어 줍니다"),
+    ("absent", "이번 일괄 신고에 없습니다"),
+    ("estate", "자동으로 내지 않습니다"),
+    ("scan", "먼저 나눠야"),
+    ("receipt", "접수증·납부서"),
+    ("other", "파일 이름의 성명\\(가상이\\)"),
+    ("twice", "두 신고에 짝지었습니다"),
+])
+def test_bad_attachment_pairs_stop_before_anything_is_submitted(tmp_path, monkeypatch, case, message):
+    filing = transfer_filing(tmp_path / "a.01", "가상일")
     second = transfer_filing(tmp_path / "b.01", "가상이")
-    pdf = tmp_path / "가상이님_첨부서류.pdf"
-    pdf.write_bytes(b"%PDF")
-    items = batch.plan([first, pdf, second])
-    assert [(Path(i.path).name, i.attachments) for i in items] == [("a.01", []), ("b.01", [str(pdf)])]
+    estate = tmp_path / "e.01"
+    estate.write_bytes(b"01G101000" + b"1" * 40 + b"\r\n")
+    paper = pdf(tmp_path / "가상일님_첨부서류.pdf")
+    paths, pairs = [filing, second, estate], [(filing, paper)]
+    if case == "loose":
+        paths.append(paper)
+    elif case == "absent":
+        pairs = [(transfer_filing(tmp_path / "c.01", "가상삼"), paper)]
+    elif case == "estate":
+        pairs = [(estate, paper)]
+    elif case == "scan":
+        pairs = [(filing, pdf(tmp_path / "20261030_155357.pdf"))]
+    elif case == "receipt":
+        pairs = [(filing, pdf(tmp_path / "가상일님 양도소득세 신고접수증.pdf"))]
+    elif case == "other":
+        pairs = [(filing, pdf(tmp_path / "가상이님_첨부서류.pdf"))]
+    elif case == "twice":
+        pairs = [(filing, paper), (second, paper)]
+    monkeypatch.setattr(batch, "_run", lambda args: pytest.fail("짝이 틀리면 아무 명령도 부르지 않는다"))
+    with pytest.raises(ValueError, match=message):
+        batch.run(paths, pairs=pairs)
 
 
-def test_attachment_pairs_with_a_gift_filing_by_donee_name(tmp_path):
-    transfer = transfer_filing(tmp_path / "a.01", "가상일")
-    gift = tmp_path / "b.01"
-    gift.write_bytes(b"01G101500" + b"9001011234567" + b" " * 66 + b"\r\n"
-                     + b"02G101500" + b"9001011234567" + "가상이".encode("cp949").ljust(30) + b"\r\n")
-    pdf = tmp_path / "가상이님_첨부서류.pdf"
-    pdf.write_bytes(b"%PDF")
-    items = batch.plan([transfer, gift, pdf])
-    assert [(i.tax, i.attachments) for i in items] == [("양도소득세", []), ("증여세", [str(pdf)])]
+def test_main_reads_attach_pairs_and_checks_them_without_submitting(tmp_path, monkeypatch, capsys):
+    filing = transfer_filing(tmp_path / "a.01", "가상일")
+    paper = pdf(tmp_path / "첨부서류.pdf")
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        return 0, {"rows": [{"name": "가상일", "payable": 5000, "note": ""}]}, ""
+
+    monkeypatch.setattr(batch, "_run", fake)
+    assert batch.main(["--check", str(filing), "--attach", str(filing), str(paper)]) == 0
+    out = capsys.readouterr().out
+    assert "접수 뒤 첨부: 첨부서류.pdf" in out and [a[:2] for a in calls] == [["hometax.conversion", "prepare"]]
+    assert batch.main([str(filing), "--attach", str(filing)]) == 2  # 짝이 반쪽이면 아무것도 하지 않는다
+    assert len(calls) == 1
 
 
 def test_pdfs_are_attachments_scans_or_refused_by_name(tmp_path):
@@ -137,15 +223,8 @@ def test_scans_are_never_passed_to_the_batch_unsplit(tmp_path, monkeypatch):
         batch.run([filing, scan])
     with pytest.raises(ValueError, match="먼저 나눠야"):
         batch.check([filing, scan])
-
-
-@pytest.mark.parametrize("names", [["가상일"], ["가상이", "가상이"]])
-def test_attachment_without_exactly_one_filing_stops_before_submitting(tmp_path, names):
-    filings = [transfer_filing(tmp_path / f"{i}.01", name) for i, name in enumerate(names)]
-    pdf = tmp_path / "가상이님_첨부서류.pdf"
-    pdf.write_bytes(b"%PDF")
-    with pytest.raises(ValueError, match="양도소득세·증여세 신고 파일이"):
-        batch.plan([*filings, pdf])
+    with pytest.raises(ValueError, match="먼저 나눠야"):
+        batch.check([filing], [(filing, scan)])
 
 
 def test_attachments_are_submitted_after_the_receipt_and_problems_are_flagged(tmp_path, monkeypatch):
@@ -162,7 +241,7 @@ def test_attachments_are_submitted_after_the_receipt_and_problems_are_flagged(tm
         return 1, None, "부속서류 조회 시간 초과"
 
     monkeypatch.setattr(batch, "_run", fake)
-    item = batch.run([filing, pdf])[0]
+    item = batch.run([filing], pairs=[(filing, pdf)])[0]
     assert calls[1] == ["hometax.attach", "양도소득세", str(filing), str(pdf), "--receipt", "R-1"]
     assert item.status == "incomplete"
     assert "1장만" in item.message and "부속서류 조회 시간 초과" in item.message

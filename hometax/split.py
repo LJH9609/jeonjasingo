@@ -1,11 +1,15 @@
-"""여러 사람의 신고서와 첨부서류가 섞인 스캔 PDF를 사람별 「이름님_신고서.pdf」·「이름님_첨부서류.pdf」로 나눈다.
+"""신고서와 첨부서류를 함께 찍은 스캔 PDF를 「이름님_신고서.pdf」·「이름님_첨부서류.pdf」로 나눈다.
 
 py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더]                       # 나누는 안만 본다(쓰지 않음)
 py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply <쪽 범위> --digest <sha256>
 
-일괄 신고 창이 스캔을 받으면 이 명령으로 안을 만들어 사용자에게 보이고, 승인받은 쪽 범위
-(「이름:1-3/4-11;이름:12-13/14-16」, 신고서 쪽/첨부서류 쪽)와 안을 만든 스캔의 sha256을 --apply로 넘긴다.
-나눈 첨부서류는 일괄 신고가 그 사람의 신고가 접수된 뒤 제출한다(`hometax.batch`).
+일괄 신고 창은 칸마다 그 칸의 스캔과 신고 파일 하나로 이 명령을 불러 안을 사용자에게 보이고, 승인받은 쪽 범위
+(「이름:1-3/4-11」, 신고서 쪽/첨부서류 쪽)와 안을 만든 스캔의 sha256을 --apply로 넘긴다. 나눈 첨부서류는 일괄 신고가
+그 칸의 신고가 접수된 뒤 제출한다(`hometax.batch --attach`).
+- 신고 파일이 하나면(칸) 스캔 전체가 그 신고인의 것이다(2026-10-31 사용자 지시). 처음 나온 신고서만 신고서로 두고
+  나머지 쪽은 모두 첨부서류로 둔다. 신고서 첫 쪽이 없거나 둘 이상이거나, 첫 쪽 성명이 신고인과 다르거나, 첫 신고서
+  앞에 쪽이 있으면 확인 필요다(`plan_one`).
+- 신고 파일이 여럿이면 여러 사람이 섞인 스캔을 첫 쪽마다 사람별로 나눈다(`plan`, 명령줄 전용).
 
 쪽 판정은 사건폴더정리 스킬의 `scripts/split_scan.py`(2026-10-29, G드라이브 실제 스캔으로 보정)를 옮겼다.
 - 쪽마다 위쪽 30%만 Windows OCR(한국어)로 읽는다. OCR 원문은 출력·저장하지 않는다(주민등록번호가 섞인다).
@@ -292,6 +296,47 @@ def plan(infos: list[dict], names: list[str]) -> tuple[list[dict], list[str]]:
     return people, flags
 
 
+def plan_one(infos: list[dict], name: str) -> tuple[dict, list[str]]:
+    """칸 하나의 스캔: 모든 쪽이 신고인 name의 것이다. 처음 나온 신고서(바로 앞의 지방소득세 신고서·수정신고서 포함)만
+    신고서로, 나머지 쪽은 모두 첨부서류로 둔다. 성명을 못 읽었거나 한 글자 오독이면 신고인 성명으로 고쳐 근거에 적는다."""
+    people, _ = plan(infos, [name])  # 쪽 묶음과 성명 고치기는 여러 사람 판정과 같다
+
+    def inside(pages: list[int]) -> list[str]:
+        return [f"{no}쪽 상속세 신고서" if infos[no - 1].get("estate") else f"{no}쪽 {infos[no - 1]['law']} 별지 {infos[no - 1]['form']}"
+                for no in pages if infos[no - 1]["form"] or infos[no - 1].get("estate")]
+
+    flags = [f"{no}쪽: 상속세 신고서입니다. 첨부서류로 두었습니다(상속세 신고서 사본이면 그대로 두세요)."
+             for no, info in enumerate(infos, 1) if info.get("estate")]
+    if not people:
+        attach = list(range(1, len(infos) + 1))
+        flags.insert(0, "신고서 첫 쪽을 찾지 못해 모든 쪽을 첨부서류로 두었습니다. 신고서 쪽이 있으면 쪽 범위를 고치세요.")
+        return {"name": name, "report": [], "attach": attach, "evidence": [], "inside": inside(attach)}, flags
+    first = people[0]
+    report = list(first["report"])
+    attach = [no for no in range(1, len(infos) + 1) if no not in report]
+    evidence = list(first["evidence"])
+    if first["name"] != name:
+        if first["name"]:
+            flags.append(f"신고서 첫 쪽({first['first_page']}쪽)의 성명 「{first['name']}」이 칸의 신고인 {name}과 다릅니다. "
+                         "다른 사람의 스캔이 아닌지 보세요.")
+        else:
+            evidence.append(f"성명 못 읽음 → 칸의 신고인 「{name}」")
+    aliases = first["aliases"] - {name, first["ocr"]}
+    if aliases:
+        flags.append(f"부표의 양도인 이름 {sorted(aliases)}이 칸의 신고인 {name}과 다릅니다.")
+    before = [no for no in attach if no < report[0]]
+    if before:
+        flags.append(f"{fmt(before)}쪽: 신고서 첫 쪽보다 앞에 있어 첨부서류로 두었습니다. 다른 사람의 쪽이 아닌지 보세요.")
+    if len(people) > 1:
+        pages = ", ".join(f"{p['first_page']}쪽" for p in people)
+        flags.append(f"신고서 첫 쪽이 {len(people)}번 나옵니다({pages}). 처음 신고서만 신고서로 두고 "
+                     f"{people[1]['first_page']}쪽부터의 신고서는 첨부서류로 두었습니다. 수정신고에 든 처음 신고서 사본이면 "
+                     "그대로 두고, 다른 사람의 신고서면 스캔을 사람별로 나눠 칸마다 넣으세요.")
+    if not attach:
+        flags.append(f"{name}: 신고서 뒤에 첨부서류 쪽이 없습니다. 이 칸은 첨부서류를 내지 않습니다.")
+    return {"name": name, "report": report, "attach": attach, "evidence": evidence, "inside": inside(attach)}, flags
+
+
 def _close(a: str, b: str) -> bool:
     """같은 길이에 한 글자만 다른 이름(OCR 오독 후보)."""
     return len(a) == len(b) and sum(x == y for x, y in zip(a, b)) >= len(a) - 1
@@ -364,9 +409,8 @@ def digest(path: Path) -> str:
 
 def taxpayers(filings: list[Path]) -> dict[str, Path]:
     """양도소득세·증여세 신고 파일의 신고인 성명 → 신고 파일. 다른 세목은 뺀다. 같은 성명이 둘이면 멈춘다
-    (첨부서류를 누구의 신고에 낼지 정할 수 없다. `batch.pair`도 같은 이유로 멈춘다)."""
-    from .attach import taxpayer_name
-    from .batch import classify
+    (나눈 첨부서류를 누구의 신고에 낼지 정할 수 없다)."""
+    from .batch import classify, taxpayer_name
     found: dict[str, Path] = {}
     for filing in filings:
         if filing.suffix.lower() != ".01" or classify(filing).tax not in ("양도소득세", "증여세"):
@@ -465,7 +509,11 @@ def preview(scan: Path, filings: list[Path], out: Path | None = None, progress=N
             if progress and len(infos) % 10 == 0 and len(infos) < total:
                 progress(len(infos), total)
     seconds = time.perf_counter() - started
-    people, flags = plan(infos, list(owners))
+    if len(owners) == 1:  # 칸 하나: 스캔 전체가 그 신고인의 것이다
+        person, flags = plan_one(infos, next(iter(owners)))
+        people = [person]
+    else:
+        people, flags = plan(infos, list(owners))
     lines = [f"{scan.name}: {total}쪽 (OCR {seconds:.1f}초)"]
     rows = []
     for person in people:

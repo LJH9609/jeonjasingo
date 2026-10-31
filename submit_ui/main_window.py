@@ -20,9 +20,9 @@ class MainWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("신고 파일을 홈택스·위택스에 제출하고 접수증·납부서를 받습니다.\n"
                                 "신고 파일은 양도석사에서 만듭니다."))
-        drop = QLabel("신고 파일(.01·.Y13)과 첨부서류·스캔 PDF를 여기에 끌어다 놓으면\n"
-                      "양도·증여·상속·지방소득세를 구분해 일괄 신고 창에 넣습니다.\n"
-                      "(바로 제출하지 않습니다. 목록을 확인하고 「일괄 신고 진행」을 누르세요.)")
+        drop = QLabel("신고 파일(.01·.Y13)과 PDF를 여기에 끌어다 놓으면\n"
+                      "신고인 성명으로 사람별 칸에 나눠 일괄 신고 창에 넣습니다.\n"
+                      "(바로 제출하지 않습니다. 칸을 확인하고 「일괄 신고 진행」을 누르세요.)")
         drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
         drop.setStyleSheet("border:2px dashed #8aa8cc;color:#33557a;padding:14px;")
         layout.addWidget(drop)
@@ -30,7 +30,7 @@ class MainWindow(QWidget):
         for text, tip, slot in [
             ("홈택스 신고", "양도소득세·증여세·상속세 신고 파일(.01)을 파일변환신고합니다.", lambda: self.open("hometax")),
             ("위택스 신고", "개인지방소득세 양도소득분 신고 파일(.Y13)을 신고합니다.", lambda: self.open("wetax")),
-            ("일괄 신고", "홈택스(.01)·위택스(.Y13) 파일 여러 개를 위택스 먼저 순서로 신고합니다.",
+            ("일괄 신고", "칸마다 한 사람의 신고 파일(.01·.Y13)과 PDF를 넣고 위택스 먼저 순서로 신고합니다.",
              lambda: self.open("batch")),
         ]:
             button = QPushButton(text)
@@ -62,6 +62,6 @@ class MainWindow(QWidget):
         accept_file_drag(event)
 
     def dropEvent(self, event):
-        """끌어다 놓은 파일은 일괄 신고 창으로 보낸다. 세목은 파일 내용(서식코드)으로 구분한다."""
+        """끌어다 놓은 파일은 일괄 신고 창으로 보낸다. 세목은 파일 내용(서식코드)으로, 칸은 신고인 성명으로 정한다."""
         event.acceptProposedAction()
         self.open("batch", files=dropped_paths(event))

@@ -44,24 +44,6 @@ def taxpayer_id(filing: Path) -> str:
     return value.decode("ascii")
 
 
-# 서식코드 → (레코드 구분, 성명 바이트 범위). 증여세 01 레코드의 성명은 세무대리인이므로 02 레코드의 수증자 성명을
-# 쓴다(양도석사 gift_filing L02: 수증자 주민등록번호 13 뒤 성명 30, 2026-10-30 실제 파일 대조).
-_NAME_AT = {b"C116300": (b"01", 71, 101), b"G101500": (b"02", 22, 52)}
-
-
-def taxpayer_name(filing: Path) -> str:
-    """신고인 성명(CP949). 첨부 PDF를 파일 이름으로 짝지을 때 쓴다. 양도소득세·증여세(기본세율) 파일만 안다."""
-    records = {line[:2]: line for line in reversed(filing.read_bytes().splitlines())}
-    form = records.get(b"01", b"")[2:9]
-    if form not in _NAME_AT:
-        raise ValueError(f"{filing.name}: 첨부서류 자동 제출은 양도소득세·증여세 신고 파일만 됩니다.")
-    kind, start, end = _NAME_AT[form]
-    name = records.get(kind, b"")[start:end].decode("cp949", "replace").strip()
-    if not name:
-        raise ValueError(f"{filing.name}: {kind.decode()} 레코드에서 성명을 읽지 못했습니다.")
-    return name
-
-
 def receipt_for(filing: Path) -> str:
     entry = checkpoint.read().get("history", {}).get(checkpoint.digest(filing), {})
     if entry.get("status") != "submitted" or not entry.get("receipt_no"):

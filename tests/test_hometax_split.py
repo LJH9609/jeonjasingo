@@ -195,6 +195,52 @@ def test_plan_flags_a_second_report_whose_name_differs_by_one_character():
     assert flags == ["가상이: 앞 사람 가상일과 한 글자만 다릅니다(오독이거나 같은 사람의 신고서가 둘)."]
 
 
+# ---------- 칸 하나의 스캔(신고 파일 하나) ----------
+
+def test_plan_one_keeps_the_first_report_and_attaches_everything_else():
+    local = info(law="지방세법", form="제40호의11", cont=True)
+    person, flags = split.plan_one([local, first("가상일"), annex("가상일"), info(), info(law="부동산거래신고등에관한법률", form="제12호")],
+                                   "가상일")
+    assert flags == [] and (person["name"], person["report"], person["attach"]) == ("가상일", [1, 2, 3], [4, 5])
+    assert person["inside"] == ["5쪽 부동산거래신고등에관한법률 별지 제12호"]
+    assert split.spec([person]) == "가상일:1-3/4-5"
+
+
+def test_plan_one_fixes_a_blank_or_one_letter_name_with_the_box_taxpayer():
+    person, flags = split.plan_one([first(""), info()], "가상일")
+    assert flags == [] and person["name"] == "가상일" and "성명 못 읽음 → 신고 파일 「가상일」" in person["evidence"]
+    person, flags = split.plan_one([first("가상읠"), info()], "가상일")
+    assert flags == [] and "성명 OCR 「가상읠」 → 신고 파일 「가상일」" in person["evidence"]
+
+
+def test_plan_one_flags_another_name_but_keeps_the_box_taxpayer_in_the_range():
+    # 칸이 신고인을 정한다. 첫 쪽 성명이 다르면 다른 사람의 스캔일 수 있어 확인 필요로 두고, 쪽 범위는 칸의 신고인으로 쓴다.
+    person, flags = split.plan_one([first("임시삼"), annex("임시삼"), info()], "가상일")
+    assert split.spec([person]) == "가상일:1-2/3"
+    assert flags == ["신고서 첫 쪽(1쪽)의 성명 「임시삼」이 칸의 신고인 가상일과 다릅니다. 다른 사람의 스캔이 아닌지 보세요."]
+    _, flags = split.plan_one([first("가상일"), annex("임시삼"), info()], "가상일")  # 첫 쪽은 맞는데 부표 이름이 다르다
+    assert flags == ["부표의 양도인 이름 ['임시삼']이 칸의 신고인 가상일과 다릅니다."]
+
+
+def test_plan_one_attaches_a_second_report_and_pages_before_the_first_one_with_flags():
+    # 수정신고에는 처음 신고서 사본이 들어 있다. 두 사람이 섞인 스캔도 같은 꼴이라 사람이 보고 정한다(2026-10-31 사용자 지시).
+    person, flags = split.plan_one([info(), first("가상일"), info(), first("가상일"), annex(), info()], "가상일")
+    assert (person["report"], person["attach"]) == ([2], [1, 3, 4, 5, 6])
+    assert flags == ["1쪽: 신고서 첫 쪽보다 앞에 있어 첨부서류로 두었습니다. 다른 사람의 쪽이 아닌지 보세요.",
+                     "신고서 첫 쪽이 2번 나옵니다(2쪽, 4쪽). 처음 신고서만 신고서로 두고 4쪽부터의 신고서는 첨부서류로 두었습니다. "
+                     "수정신고에 든 처음 신고서 사본이면 그대로 두고, 다른 사람의 신고서면 스캔을 사람별로 나눠 칸마다 넣으세요."]
+
+
+def test_plan_one_without_a_report_attaches_all_pages_and_asks_for_a_look():
+    estate = info(estate=True)
+    person, flags = split.plan_one([info(), estate, info()], "가상일")
+    assert split.spec([person]) == "가상일:/1-3" and person["inside"] == ["2쪽 상속세 신고서"]
+    assert flags == ["신고서 첫 쪽을 찾지 못해 모든 쪽을 첨부서류로 두었습니다. 신고서 쪽이 있으면 쪽 범위를 고치세요.",
+                     "2쪽: 상속세 신고서입니다. 첨부서류로 두었습니다(상속세 신고서 사본이면 그대로 두세요)."]
+    person, flags = split.plan_one([first("가상일"), annex()], "가상일")
+    assert person["attach"] == [] and flags == ["가상일: 신고서 뒤에 첨부서류 쪽이 없습니다. 이 칸은 첨부서류를 내지 않습니다."]
+
+
 # ---------- 돌려 읽기(가짜 OCR) ----------
 
 def fake_reader(monkeypatch, by_turn: dict[int, list[str]]) -> list[int]:
@@ -441,3 +487,22 @@ def test_preview_flags_a_filing_whose_report_is_not_in_the_scan(mixed, tmp_path,
     assert code == 1 and len(result["flags"]) == 1
     assert result["flags"][0].startswith("없는사람: 신고 파일은 있는데 스캔에서 신고서 첫 쪽을 찾지 못했습니다.")
     assert "확인 필요: 없는사람" in out
+
+
+@needs_ocr
+def test_preview_with_one_filing_takes_the_whole_scan_as_that_taxpayers(tmp_path, capsys):
+    # 일괄 신고 창의 칸: 스캔 하나와 신고 파일 하나(2026-10-31 사용자 지시).
+    scan = scan_pdf(tmp_path / "scan.pdf", gift_pages("가상일"))
+    gift = gift_filing(tmp_path / "증여_가상일.01", "가상일")
+    code, out, result = run([str(scan), str(gift), "--out", str(tmp_path / "out")], capsys)
+    assert code == 0 and result["flags"] == [] and result["spec"] == "가상일:1-3/4-5" and result["names"] == ["가상일"]
+    assert RRN not in out
+
+
+@needs_ocr
+def test_preview_with_one_filing_flags_a_scan_that_holds_two_people(mixed, capsys):
+    # 10월 30일처럼 두 사람이 한 스캔에 든 것을 한 칸에 넣으면, 둘째 신고서부터 첨부서류가 되므로 사람이 보고 정한다.
+    scan, gift, _ = mixed
+    code, out, result = run([str(scan), str(gift)], capsys)
+    assert code == 1 and result["spec"] == "가상일:1-3/4-10"
+    assert result["flags"][0].startswith("신고서 첫 쪽이 2번 나옵니다(1쪽, 6쪽).") and "확인 필요: 신고서 첫 쪽이" in out
