@@ -14,7 +14,7 @@
 .\setup.ps1
 ```
 
-- 화면용 `.venv`(PySide6)를 만들고, 실제 브라우저 조작용 시스템 Python(`py`)에 `requirements-browser.txt`(Playwright·pywin32·pywinauto, 스캔 나누기용 pymupdf·Windows OCR)를, `wetax/`에 Node 의존성을 설치한 뒤 자동 검증을 돌린다.
+- 화면용 `.venv`(PySide6)를 만들고, 실제 브라우저 조작용 시스템 Python(`py`)에 `requirements-browser.txt`(Playwright·pywin32·pywinauto, 위택스 납부서 확인용 pypdf, 스캔 나누기용 pymupdf·Windows OCR)를, `wetax/`에 Node 의존성을 설치한 뒤 자동 검증을 돌린다.
 - 홈택스 로그인 저장: `py -m hometax.login save "<(홈택스)아이디, 비밀번호.txt>"` → DPAPI 암호문으로 저장한다. 위택스는 「위택스 신고」 창의 「자동 로그인 설정」.
 - 접수증 이름 바꾸기는 같은 폴더의 `파일명변경기`(또는 환경변수 `YANGDOSEOKSA_RENAMER_DIR`)를 쓴다.
 

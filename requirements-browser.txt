@@ -2,6 +2,8 @@
 playwright==1.62.0
 pywin32==312
 pywinauto==0.6.9
+# 위택스 납부서 PDF의 가상계좌 확인(wetax.slip.has_virtual_account)
+pypdf==6.20.1
 # 스캔 나누기(hometax.split): PDF와 Windows OCR. Windows 한국어 언어팩도 있어야 한다.
 # Foundation·Foundation.Collections가 빠지면 OCR 결과를 받을 때 멈춘다(2026-10-30 새 가상환경으로 확인).
 pymupdf==1.28.2

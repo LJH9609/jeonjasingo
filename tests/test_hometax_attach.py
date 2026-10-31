@@ -80,3 +80,8 @@ def test_row_text_hides_whole_and_masked_resident_numbers():
     text = "증여세 가상이 900101******* 접수 900101-1234567 900101-******* 114-2026-2-000000000001 첨부하기"
     shown = attach.masked(text)
     assert "900101" not in shown and "114-2026-2-000000000001" in shown and "첨부하기" in shown
+
+
+def test_usage_is_shown_when_receipt_number_is_missing(capsys):
+    assert attach.main(["양도소득세", "transfer.01", "a_첨부서류.pdf", "--receipt"]) == 2
+    assert "부속" in capsys.readouterr().out
