@@ -468,7 +468,8 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
         _wait_receipt(page)
         found = re.search(r"\d{3}-\d{4}-\d-\d{6,}", page.locator("body").inner_text())
         if found is None:  # 제출 기록은 submitting으로 남아 자동 재제출하지 않는다
-            raise RuntimeError("접수 완료 화면에서 접수번호를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하세요.")
+            raise RuntimeError("접수 완료 화면에서 접수번호를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하고, "
+                               "접수됐으면 `py -m hometax.conversion receipt <접수번호> <폴더> <세목>`으로 접수증을 받으세요.")
         receipt_no = found[0]
         print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
         checkpoint.mark_submitted(state, sha256, receipt_no)

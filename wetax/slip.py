@@ -127,7 +127,8 @@ def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float
     deadline = time.monotonic() + wait_minutes * 60
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
-        page = next((p for p in browser.contexts[0].pages if p.url.startswith("https://www.wetax.go.kr/")), None)
+        pages = browser.contexts[0].pages if browser.contexts else []
+        page = next((p for p in pages if p.url.startswith("https://www.wetax.go.kr/")), None)
         if page is None:
             raise RuntimeError("위택스 전용 Chrome에 위택스 탭이 없습니다. 위택스에 로그인한 뒤 다시 실행하세요.")
         while True:
