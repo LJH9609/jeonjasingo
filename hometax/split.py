@@ -156,7 +156,7 @@ def signals(rows: list[str]) -> dict:
 
 
 def name_before_number(row: str) -> str:
-    """「성명 ○○○ 주민등록번호 …」 행의 ○○○. 「성명」 라벨 뒤의 한글을 모은다(OCR이 「문선 해」처럼 띄우거나 「박형수 @ 주민…」처럼
+    """「성명 ○○○ 주민등록번호 …」 행의 ○○○. 「성명」 라벨 뒤의 한글을 모은다(OCR이 「가상 일」처럼 띄우거나 「가상삼 @ 주민…」처럼
     기호를 끼워도 읽는다). 성명 칸이 비면(손글씨 등) 「주민」을 이름으로 잡지 않고 빈 값을 준다(2026-10-29 G드라이브 실측)."""
     prefix = row[:re.search(NUMBER, row).start()]
     prefix = re.sub(r"주\s*민\s*$", "", prefix)

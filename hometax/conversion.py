@@ -276,7 +276,7 @@ def _run_validation(page, filing: Path, before: str, finish_timeout: float = 600
     """「파일검증하기」를 한 번 누르고 검증이 끝날 때까지 기다린다(파일 크기에 따라 오래 걸릴 수 있음).
 
     검증이 돌고 있을 때 다시 누르면 「전자파일 형식검증이 진행중입니다」 알림이 뜨므로(2026-10-21 실측), 시작을 확인하지
-    못했을 때만 한 번 더 누른다. 이전 검증 자료가 남아 있으면 다시 할지 묻는 알림이 뜬다(2026-10-19 김계환 건)."""
+    못했을 때만 한 번 더 누른다. 이전 검증 자료가 남아 있으면 다시 할지 묻는 알림이 뜬다(2026-10-19 실제 신고 건)."""
     busy: list = []
     for attempt in range(2):
         page.get_by_text("파일검증하기", exact=True).filter(visible=True).first.click()
