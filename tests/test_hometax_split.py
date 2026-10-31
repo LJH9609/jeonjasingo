@@ -79,10 +79,10 @@ def test_plan_flags_alias_mismatch_missing_name_and_missing_attachments():
 
 
 def test_plan_trusts_the_annex_name_when_the_first_page_name_is_wrong_or_blank():
-    # 저화질 스캔에서 「김민태」가 「김인대」로 읽혔지만 부표1의 「(양도인 김민태)」가 맞았다(2026-10-29 G드라이브 실측).
-    people, flags = split.plan([first("김인대"), annex("김민태"), info()], ["김민태"])
-    assert people[0]["name"] == "김민태" and flags == []
-    assert "성명 OCR 「김인대」 → 부표 양도인 「김민태」" in people[0]["evidence"]
+    # 저화질 스캔에서 「가상태」가 「가싱대」로 읽혔지만 부표1의 「(양도인 가상태)」가 맞았다(2026-10-29 실측, 이름은 가상).
+    people, flags = split.plan([first("가싱대"), annex("가상태"), info()], ["가상태"])
+    assert people[0]["name"] == "가상태" and flags == []
+    assert "성명 OCR 「가싱대」 → 부표 양도인 「가상태」" in people[0]["evidence"]
     people, flags = split.plan([first(""), annex("가상일"), info()], [])
     assert people[0]["name"] == "가상일" and flags == [] and "성명 못 읽음 → 부표 양도인 「가상일」" in people[0]["evidence"]
     _, flags = split.plan([first("가상일"), annex("가상이"), info()], [])  # 둘 다 읽혔는데 다르면 사람이 본다
@@ -90,16 +90,16 @@ def test_plan_trusts_the_annex_name_when_the_first_page_name_is_wrong_or_blank()
 
 
 def test_plan_corrects_one_character_misreads_only_when_one_unmatched_name_fits():
-    # 「김민태」가 「김민대」로 읽힘. 형제 「김홍태」와는 한 글자 차이지만 둘 다 신고 파일에 있으므로 의심하지 않는다.
-    people, flags = split.plan([first("김민대"), annex("김민대"), info(), first("김홍태"), info()], ["김민태", "김홍태"])
-    assert [p["name"] for p in people] == ["김민태", "김홍태"] and flags == []
-    assert "성명 OCR 「김민대」 → 신고 파일 「김민태」" in people[0]["evidence"]
-    people, flags = split.plan([first("김민대"), info(), first("김민대"), info()], ["김민태", "김홍태"])
-    assert [p["name"] for p in people] == ["김민태", "김민대"]  # 두 번째는 짝이 남지 않아 그대로 두고 확인 필요
-    assert "김민대: 넣은 신고 파일에 없는 이름입니다." in flags
-    assert any(f.startswith("김홍태: 신고 파일은 있는데 스캔에서 신고서 첫 쪽을 찾지 못했습니다.") for f in flags)
-    _, flags = split.plan([first("김인대"), info(), first("김홍태"), info()], ["김민태", "김홍태"])  # 두 글자 차이는 못 고친다
-    assert "김인대: 넣은 신고 파일에 없는 이름입니다." in flags
+    # 「가상태」가 「가상대」로 읽힘. 형제 「가홍태」와는 한 글자 차이지만 둘 다 신고 파일에 있으므로 의심하지 않는다.
+    people, flags = split.plan([first("가상대"), annex("가상대"), info(), first("가홍태"), info()], ["가상태", "가홍태"])
+    assert [p["name"] for p in people] == ["가상태", "가홍태"] and flags == []
+    assert "성명 OCR 「가상대」 → 신고 파일 「가상태」" in people[0]["evidence"]
+    people, flags = split.plan([first("가상대"), info(), first("가상대"), info()], ["가상태", "가홍태"])
+    assert [p["name"] for p in people] == ["가상태", "가상대"]  # 두 번째는 짝이 남지 않아 그대로 두고 확인 필요
+    assert "가상대: 넣은 신고 파일에 없는 이름입니다." in flags
+    assert any(f.startswith("가홍태: 신고 파일은 있는데 스캔에서 신고서 첫 쪽을 찾지 못했습니다.") for f in flags)
+    _, flags = split.plan([first("가싱대"), info(), first("가홍태"), info()], ["가상태", "가홍태"])  # 두 글자 차이는 못 고친다
+    assert "가싱대: 넣은 신고 파일에 없는 이름입니다." in flags
 
 
 def test_plan_joins_lead_forms_before_the_first_page_and_keeps_them_as_attachment_otherwise():
@@ -151,7 +151,7 @@ def test_signals_read_header_title_and_name_from_merged_rows():
 
 
 def test_signals_fall_back_to_the_big_title_when_the_small_header_is_garbled():
-    # 저화질 스캔은 「별지」가 「넓지」로, 「주민등록번호」가 「주민등책번호」로 읽힌다(2026-10-29 G드라이브 실측).
+    # 저화질 스캔은 「별지」가 「넓지」로, 「주민등록번호」가 「주민등책번호」로 읽힌다(2026-10-29 실측, 이름은 가상).
     first_page = split.signals(["소득세법 시행규칙 (넓지 제##호서식# 〈개정 #### #.##.〉",
                                 "(2026년 귀속) 양도소득(국외전출자)과세표준 신고 및 납부계산서",
                                 "성명 가상일 주민등책번호 ######-####### 내• 외국인"])

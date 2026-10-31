@@ -38,7 +38,7 @@ def finish(window, output, code=0):
 
 
 def test_parse_result_reads_the_last_result_or_error_line():
-    assert parse_result('함지우 …\nRESULT {"receipt_no": "1"}\n') == ({"receipt_no": "1"}, "")
+    assert parse_result('가상갑 …\nRESULT {"receipt_no": "1"}\n') == ({"receipt_no": "1"}, "")
     assert parse_result("ERROR 검증 오류: 형식 1명, 내용 0명\n") == (None, "검증 오류: 형식 1명, 내용 0명")
 
 
