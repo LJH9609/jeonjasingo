@@ -49,3 +49,24 @@ def test_filing_date_is_korean_date(tmp_path, monkeypatch):
     row = {"jurisdiction": "가상시", "name": "가상인", "year": "2026", "due_date": "2027-03-02", "payable": 1000}
     write_state(tmp_path, monkeypatch, {"status": "submitted", "at": "2026-10-22T23:00:00.000Z", "rows": [row]})
     assert slip.submitted_row("hash")["filed_on"] == "2026-10-23"
+
+
+def test_missing_wetax_tab_gives_a_reason(tmp_path, monkeypatch):
+    # 실제 Chrome에 붙지 않는다. 위택스 탭이 없는 가상 브라우저로 사유가 있는 오류를 확인한다.
+    pytest.importorskip("playwright")
+    import playwright.sync_api
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    class Browser:
+        contexts = [SimpleNamespace(pages=[SimpleNamespace(url="about:blank")])]
+
+    @contextmanager
+    def fake_playwright():
+        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url: Browser()))
+
+    monkeypatch.setattr(slip, "check_file", lambda filing: SimpleNamespace(sha256="hash"))
+    monkeypatch.setattr(slip, "submitted_row", lambda sha256: {})
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", fake_playwright)
+    with pytest.raises(RuntimeError, match="위택스 탭"):
+        slip.fetch(tmp_path / "local.Y13", tmp_path)

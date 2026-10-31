@@ -466,7 +466,10 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
         if any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)):
             _confirm(page, "신고서를 제출하시겠습니까")
         _wait_receipt(page)
-        receipt_no = re.search(r"\d{3}-\d{4}-\d-\d{6,}", page.locator("body").inner_text())[0]
+        found = re.search(r"\d{3}-\d{4}-\d-\d{6,}", page.locator("body").inner_text())
+        if found is None:  # 제출 기록은 submitting으로 남아 자동 재제출하지 않는다
+            raise RuntimeError("접수 완료 화면에서 접수번호를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하세요.")
+        receipt_no = found[0]
         print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
         checkpoint.mark_submitted(state, sha256, receipt_no)
         page.get_by_text("닫기", exact=True).filter(visible=True).last.click()
