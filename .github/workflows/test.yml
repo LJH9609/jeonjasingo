@@ -1,0 +1,73 @@
+# 가상 자료 검사(pytest·node --test)를 리눅스에서 자동 실행한다.
+# 실제 홈택스·위택스 접속, 실제 제출, 비밀값(secrets)은 쓰지 않는다.
+#
+# 설치는 setup.ps1을 따른다: requirements.txt(.venv) + `npm ci --prefix wetax`.
+# 파이썬 버전은 pyproject.toml의 ruff target-version(py314)에 맞춘다.
+#
+# 리눅스에서 설치·실행할 수 없어 빼는 것(테스트 내용은 바꾸지 않음):
+# - requirements.txt의 winrt-* 패키지: Windows OCR 전용이라 리눅스용 배포본이 없다.
+#   이 OCR을 쓰는 tests/test_hometax_split.py의 4개 시험은 기존 skipif(needs_ocr)로 건너뛴다.
+# - tests/test_hometax_guards.py의 아래 7개 시험: hometax/checkpoint.py의 locked()가
+#   Windows 전용 msvcrt 파일 잠금을 쓰므로 리눅스에서는 ModuleNotFoundError가 난다.
+#     test_submit_requires_binding_to_a_verified_file_before_any_button_click
+#     test_file_edit_or_page_refresh_invalidates_the_prior_validation
+#     test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
+#     test_second_workflow_cannot_acquire_the_same_os_lock
+#     test_receipt_recovery_uses_the_selected_tax_menu
+#     test_receipt_number_is_recorded_before_saving_pdfs
+#     test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
+#   이 시험들은 Windows에서 `python -m pytest -q`로 계속 확인한다.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: PySide6 화면 없는 실행에 필요한 시스템 라이브러리
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: 의존성 설치(Windows 전용 winrt-* 제외)
+        run: |
+          grep -v '^winrt' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt"
+      - name: ruff
+        run: python -m ruff check .
+      - name: pytest
+        run: >
+          python -m pytest -q -rs
+          --deselect tests/test_hometax_guards.py::test_submit_requires_binding_to_a_verified_file_before_any_button_click
+          --deselect tests/test_hometax_guards.py::test_file_edit_or_page_refresh_invalidates_the_prior_validation
+          --deselect tests/test_hometax_guards.py::test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
+          --deselect tests/test_hometax_guards.py::test_second_workflow_cannot_acquire_the_same_os_lock
+          --deselect tests/test_hometax_guards.py::test_receipt_recovery_uses_the_selected_tax_menu
+          --deselect tests/test_hometax_guards.py::test_receipt_number_is_recorded_before_saving_pdfs
+          --deselect tests/test_hometax_guards.py::test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
+
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: wetax 의존성 설치(playwright-core, 브라우저 내려받기 없음)
+        run: npm ci --prefix wetax
+      - name: node --test
+        run: node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs
