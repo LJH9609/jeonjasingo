@@ -185,6 +185,9 @@ def main(argv: list[str]) -> int:
         check = True
     if "--receipt" in args:
         index = args.index("--receipt")
+        if index + 1 >= len(args):
+            print(__doc__)
+            return 2
         receipt_no = args[index + 1]
         del args[index:index + 2]
     if len(args) < 3:

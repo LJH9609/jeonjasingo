@@ -1,6 +1,9 @@
 PySide6==6.11.2
 pytest==9.1.1
 ruff==0.16.6
+# 위택스 납부서 시험(tests/test_wetax_slip.py): pypdf로 읽고 reportlab으로 가상 PDF를 만든다
+pypdf==6.20.1
+reportlab==5.0.1
 # 스캔 나누기 시험용(실제 나누기는 시스템 Python, requirements-browser.txt)
 pymupdf==1.28.2
 winrt-runtime==3.2.1
