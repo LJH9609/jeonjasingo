@@ -79,7 +79,7 @@ def test_plan_flags_alias_mismatch_missing_name_and_missing_attachments():
 
 
 def test_plan_trusts_the_annex_name_when_the_first_page_name_is_wrong_or_blank():
-    # 저화질 스캔에서 「가상태」가 「가싱대」로 읽혔지만 부표1의 「(양도인 가상태)」가 맞았다(2026-10-29 실측, 이름은 가상).
+    # 저화질 스캔에서 「가상태」가 「가싱대」로 읽혔지만 부표1의 「(양도인 가상태)」가 맞았다(2026-10-29 실제 스캔 보정, 이름은 가상).
     people, flags = split.plan([first("가싱대"), annex("가상태"), info()], ["가상태"])
     assert people[0]["name"] == "가상태" and flags == []
     assert "성명 OCR 「가싱대」 → 부표 양도인 「가상태」" in people[0]["evidence"]
@@ -103,7 +103,7 @@ def test_plan_corrects_one_character_misreads_only_when_one_unmatched_name_fits(
 
 
 def test_plan_joins_lead_forms_before_the_first_page_and_keeps_them_as_attachment_otherwise():
-    # 옛 사건은 지방소득세 신고서를 먼저 출력했고, 수정신고는 국세기본법 수정신고서로 시작한다(2026-10-29 G드라이브).
+    # 옛 사건은 지방소득세 신고서를 먼저 출력했고, 수정신고는 국세기본법 수정신고서로 시작한다(2026-10-29 실제 스캔 보정).
     local = info(law="지방세법", form="제40호의11", cont=True)
     amended = info(law="국세기본법", form="제16호", cont=True)
     people, flags = split.plan(
@@ -151,7 +151,7 @@ def test_signals_read_header_title_and_name_from_merged_rows():
 
 
 def test_signals_fall_back_to_the_big_title_when_the_small_header_is_garbled():
-    # 저화질 스캔은 「별지」가 「넓지」로, 「주민등록번호」가 「주민등책번호」로 읽힌다(2026-10-29 실측, 이름은 가상).
+    # 저화질 스캔은 「별지」가 「넓지」로, 「주민등록번호」가 「주민등책번호」로 읽힌다(2026-10-29 실제 스캔 보정, 이름은 가상).
     first_page = split.signals(["소득세법 시행규칙 (넓지 제##호서식# 〈개정 #### #.##.〉",
                                 "(2026년 귀속) 양도소득(국외전출자)과세표준 신고 및 납부계산서",
                                 "성명 가상일 주민등책번호 ######-####### 내• 외국인"])
