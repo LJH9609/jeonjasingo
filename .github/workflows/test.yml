@@ -7,8 +7,7 @@
 # 리눅스에서 설치·실행할 수 없어 빼는 것(테스트 내용은 바꾸지 않음):
 # - requirements.txt의 winrt-* 패키지: Windows OCR 전용이라 리눅스용 배포본이 없다.
 #   이 OCR을 쓰는 tests/test_hometax_split.py의 4개 시험은 기존 skipif(needs_ocr)로 건너뛴다.
-# - tests/test_wetax_slip.py의 1개 시험: reportlab이 requirements에 없어 기존 importorskip으로 건너뛴다.
-# - tests/test_hometax_guards.py의 아래 6개 시험: hometax/checkpoint.py의 locked()가
+# - tests/test_hometax_guards.py의 아래 7개 시험: hometax/checkpoint.py의 locked()가
 #   Windows 전용 msvcrt 파일 잠금을 쓰므로 리눅스에서는 ModuleNotFoundError가 난다.
 #     test_submit_requires_binding_to_a_verified_file_before_any_button_click
 #     test_file_edit_or_page_refresh_invalidates_the_prior_validation
@@ -16,6 +15,7 @@
 #     test_second_workflow_cannot_acquire_the_same_os_lock
 #     test_receipt_recovery_uses_the_selected_tax_menu
 #     test_receipt_number_is_recorded_before_saving_pdfs
+#     test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
 #   이 시험들은 Windows에서 `python -m pytest -q`로 계속 확인한다.
 name: tests
 
@@ -57,6 +57,7 @@ jobs:
           --deselect tests/test_hometax_guards.py::test_second_workflow_cannot_acquire_the_same_os_lock
           --deselect tests/test_hometax_guards.py::test_receipt_recovery_uses_the_selected_tax_menu
           --deselect tests/test_hometax_guards.py::test_receipt_number_is_recorded_before_saving_pdfs
+          --deselect tests/test_hometax_guards.py::test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
 
   node:
     runs-on: ubuntu-latest
