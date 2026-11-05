@@ -145,14 +145,24 @@ def _file_frame(page):
     return None
 
 
+class SessionExpired(RuntimeError):
+    """머리글은 로그인 상태였는데 메뉴를 열자 홈택스가 로그인 화면을 냈다(서버 쪽 세션 만료)."""
+
+
 def _open_conversion(page, tax: str, filing: Path | None = None) -> None:
     page.goto(MENU_URL.format(code=TAXES[tax][0]))
     popups.handle(page)
+    # 2026-11-05 실측: 오래 둔 창은 머리글에 「로그아웃」이 남아 「이미 로그인」으로 보았지만, 메뉴를 열자
+    # 로그인 화면이 떠 파일변환신고를 30초 기다리다 멈췄다. 로그인 화면이면 바로 알려 다시 로그인하게 한다.
+    if login_module.on_login_page(page):
+        raise SessionExpired("홈택스 로그인이 끊겨 있습니다.")
     page.get_by_text("파일변환신고", exact=True).filter(visible=True).first.click()
     chose = False
     for _ in range(60):
         if _file_frame(page) is not None:
             return
+        if login_module.on_login_page(page):
+            raise SessionExpired("홈택스 로그인이 끊겨 있습니다.")
         if tax == "양도소득세" and not chose and filing is not None:
             kind = transfer_kind(filing)
             option = page.get_by_text(kind, exact=False).filter(visible=True) if kind else None
@@ -430,13 +440,34 @@ def validate(tax: str, filing: Path) -> list[Pending]:
         return rows
 
 
-def prepare(tax: str, filing: Path) -> list[Pending]:
-    """로그인(되어 있으면 그대로) → 파일 올리기 → 검증 → 제출 목록. 제출은 하지 않는다."""
+def _login_or_raise() -> None:
     message = login()
     print(message)
     if not (message.endswith("로그인했습니다.") or message.startswith("이미")):
         raise RuntimeError(message)
-    return validate(tax, filing)
+
+
+def _with_relogin(action):
+    """로그인(되어 있으면 그대로) 뒤 action(). 세션이 끊겨 있었으면 한 번만 다시 로그인하고 다시 한다."""
+    _login_or_raise()
+    try:
+        return action()
+    except SessionExpired:
+        print("STEP 로그인: 끊긴 로그인 다시 하기", flush=True)
+        _login_or_raise()
+        return action()
+
+
+def prepare(tax: str, filing: Path) -> list[Pending]:
+    """로그인(되어 있으면 그대로) → 파일 올리기 → 검증 → 제출 목록. 제출은 하지 않는다."""
+    return _with_relogin(lambda: validate(tax, filing))
+
+
+def _open_conversion_logged_in(tax: str) -> None:
+    def action():
+        with hometax_page() as page:
+            _open_conversion(page, tax)
+    _with_relogin(action)
 
 
 def submit(filing: Path, out_dir: Path) -> dict[str, str]:
@@ -658,13 +689,7 @@ def _main(argv: list[str], log: Path | None) -> int:
     try:
         if len(argv) == 2 and argv[0] == "login":  # 로그인하고 그 세목의 파일변환신고 화면까지 연다
             tax = tax_name(argv[1])
-            message = login()
-            print(message)
-            if not (message.endswith("로그인했습니다.") or message.startswith("이미")):
-                print(f"ERROR {message}")
-                return 1
-            with hometax_page() as page:
-                _open_conversion(page, tax)
+            _open_conversion_logged_in(tax)
             print(f"{tax} 파일변환신고 화면을 열었습니다.")
             print("RESULT {}")
             return 0

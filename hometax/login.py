@@ -22,6 +22,11 @@ def is_logged_in(page) -> bool:
         page.get_by_text("로그아웃", exact=True).first.is_visible()
 
 
+def on_login_page(page) -> bool:
+    """전체 로그인 화면(「아이디 로그인」 탭 버튼)이 보이는지. 같은 문구의 숨은 제목은 버튼 역할로 거른다."""
+    return page.get_by_role("button", name="아이디 로그인", exact=True).is_visible()
+
+
 def _cert_password(page):
     """MagicLine 인증서 선택창(dscert 프레임)의 비밀번호 칸. 창이 떠 있지 않으면 None."""
     frame = page.frame(name="dscert")
@@ -50,7 +55,7 @@ def _open_id_login(page, user_id: str, password: str) -> None:
     # 2026-10-23: 전체 로그인 화면에서는 머리글을 다시 누르지 않는다.
     # 같은 문구의 숨은 제목이 있어 실제 버튼 역할로 구별한다.
     tab = page.get_by_role("button", name="아이디 로그인", exact=True)
-    if not tab.is_visible():
+    if not on_login_page(page):
         page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
     _show_id_form(page, tab)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)

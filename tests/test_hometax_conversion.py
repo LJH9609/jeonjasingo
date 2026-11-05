@@ -1,5 +1,6 @@
 import pytest
 
+from hometax import conversion
 from hometax.conversion import TAXES, check_file, tax_name, transfer_kind
 
 
@@ -86,3 +87,31 @@ def test_gift_installment_is_read_from_record_03(tmp_path):
     estate = tmp_path / "상속.01"
     estate.write_bytes(amount_record("G101000", {}, 700))
     assert installment(estate) is None
+
+
+def test_expired_session_logs_in_again_once(monkeypatch):
+    # 2026-11-05 실측: 머리글의 「로그아웃」만 보고 「이미 로그인」으로 넘어갔는데 메뉴가 로그인 화면이었다.
+    logins, tries = [], []
+    monkeypatch.setattr(conversion, "login", lambda: logins.append(1) or ("이미 로그인되어 있습니다." if len(logins) == 1 else "로그인했습니다."))
+
+    def action():
+        tries.append(1)
+        if len(tries) == 1:
+            raise conversion.SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+        return "열림"
+
+    assert conversion._with_relogin(action) == "열림"
+    assert len(logins) == 2 and len(tries) == 2
+
+
+def test_session_that_stays_expired_stops_after_one_retry(monkeypatch):
+    monkeypatch.setattr(conversion, "login", lambda: "로그인했습니다.")
+    tries = []
+
+    def action():
+        tries.append(1)
+        raise conversion.SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+
+    with pytest.raises(conversion.SessionExpired):
+        conversion._with_relogin(action)
+    assert len(tries) == 2
