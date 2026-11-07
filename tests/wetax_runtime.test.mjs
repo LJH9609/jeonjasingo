@@ -205,6 +205,16 @@ test("회계파일신고 화면이 로그인 화면이면 자동 로그인을 �
   assert(calls.some(c=>c[0]==="upload"));
 });
 
+test("Ego Lite 검증 중 로그인이 끊기면 처음 로그인 필요와 같이 넘기고 파일을 올리지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{uploadReady:[false]});
+  const lines=[];
+  await run(config,line=>lines.push(line));
+  assert(calls.some(c=>c[0]==="handoff"));
+  assert(!calls.some(c=>c[0]==="upload"));
+  assert(lines.some(l=>l.includes('"status":"login_required"')));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).status,"login_required");
+});
+
 test("다시 로그인해도 끊겨 있으면 파일을 올리지 않고 멈춘다",async t=>{
   const {config,calls,task}=await fixture(t,{uploadReady:[false,false]});
   const driver={async connect(){return task;},async login(){calls.push(["login"]);}};
