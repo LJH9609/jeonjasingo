@@ -219,7 +219,8 @@ def test_receipt_recovery_uses_the_selected_tax_menu(tmp_path, monkeypatch):
         yield Page()
 
     monkeypatch.setattr(conversion, "hometax_page", browser)
-    monkeypatch.setattr(conversion.login_module, "is_logged_in", lambda page: True)
+    monkeypatch.setattr(conversion, "login", lambda: "이미 로그인되어 있습니다.")
+    monkeypatch.setattr(conversion.login_module, "on_login_page", lambda page: False)
     monkeypatch.setattr(conversion.popups, "handle", lambda page: None)
     monkeypatch.setattr(conversion, "_save_receipts", lambda *args: {"receipt_no": "synthetic"})
     conversion.fetch_receipts("synthetic", tmp_path, "양도소득세")

@@ -85,3 +85,32 @@ def test_row_text_hides_whole_and_masked_resident_numbers():
 def test_usage_is_shown_when_receipt_number_is_missing(capsys):
     assert attach.main(["양도소득세", "transfer.01", "a_첨부서류.pdf", "--receipt"]) == 2
     assert "부속" in capsys.readouterr().out
+
+
+def test_dropped_login_before_attaching_logs_in_again(tmp_path, monkeypatch):
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF")
+    logins, tries = [], []
+    monkeypatch.setattr(checkpoint, "locked", nullcontext)
+    monkeypatch.setattr(checkpoint, "read", lambda: {})
+    monkeypatch.setattr(attach.c, "login", lambda: logins.append(1) or "로그인했습니다.")
+
+    def attempt(*args):
+        tries.append(1)
+        if len(tries) == 1:
+            raise attach.c.SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+        return {"status": "checked"}
+
+    monkeypatch.setattr(attach, "_attach_logged_in", attempt)
+    assert attach.attach("양도소득세", filing(tmp_path), [pdf], receipt_no="R-1", check=True) == {"status": "checked"}
+    assert len(logins) == 2 and len(tries) == 2
+
+
+def test_dropped_login_after_submitting_attachments_stops_without_retry(monkeypatch):
+    def lookup(*args):
+        raise attach.c.SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+
+    monkeypatch.setattr(attach, "_lookup", lookup)
+    with pytest.raises(RuntimeError, match="다시 제출하지 않습니다") as caught:
+        attach._lookup_after_submit(None, "양도소득세", "9001011234567", "R-1")
+    assert not isinstance(caught.value, attach.c.SessionExpired)

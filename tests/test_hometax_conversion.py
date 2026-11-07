@@ -115,3 +115,36 @@ def test_session_that_stays_expired_stops_after_one_retry(monkeypatch):
     with pytest.raises(conversion.SessionExpired):
         conversion._with_relogin(action)
     assert len(tries) == 2
+
+
+def test_menu_that_shows_the_login_page_reports_a_dropped_login(monkeypatch):
+    class Page:
+        def goto(self, url):
+            pass
+    monkeypatch.setattr(conversion.popups, "handle", lambda page, **kw: None)
+    monkeypatch.setattr(conversion.login_module, "on_login_page", lambda page: True)
+    with pytest.raises(conversion.SessionExpired):
+        conversion._open_menu(Page(), "증여세")
+
+
+def test_receipt_refetch_logs_in_again_when_the_login_dropped(monkeypatch, tmp_path):
+    from contextlib import contextmanager, nullcontext
+
+    class Page:
+        def goto(self, url):
+            pass
+
+    @contextmanager
+    def page():
+        yield Page()
+
+    shown = iter([True, False])  # 첫 번째는 로그인 화면, 다시 로그인한 뒤에는 메뉴
+    logins = []
+    monkeypatch.setattr(conversion.checkpoint, "locked", nullcontext)
+    monkeypatch.setattr(conversion, "hometax_page", page)
+    monkeypatch.setattr(conversion.popups, "handle", lambda page, **kw: None)
+    monkeypatch.setattr(conversion.login_module, "on_login_page", lambda page: next(shown))
+    monkeypatch.setattr(conversion, "login", lambda: logins.append(1) or "로그인했습니다.")
+    monkeypatch.setattr(conversion, "_save_receipts", lambda *a: {"receipt": "접수증.pdf"})
+    assert conversion.fetch_receipts("R-1", tmp_path) == {"receipt": "접수증.pdf"}
+    assert len(logins) == 2

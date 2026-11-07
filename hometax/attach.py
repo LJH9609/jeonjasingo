@@ -18,9 +18,8 @@ import re
 import sys
 from pathlib import Path
 
-from . import checkpoint, popups, runlog
+from . import checkpoint, runlog
 from . import conversion as c
-from . import login as login_module
 from .browser import hometax_page
 
 LIMIT = 50 * 1024 * 1024  # 한 번 제출 한도(화면 안내 「50M로 제한」)
@@ -86,10 +85,14 @@ def _mark(state: dict, receipt_no: str, status: str, files: list[Path]) -> None:
 
 def _lookup(page, tax: str, rrn: str, receipt_no: str):
     """부속서류 제출 목록을 주민등록번호로 조회해 접수번호 행을 돌려준다."""
-    page.goto(c.MENU_URL.format(code=c.TAXES[tax][0]))
-    popups.handle(page)
+    c._open_menu(page, tax)
     page.get_by_text("신고 부속·증빙서류 제출", exact=True).filter(visible=True).first.click()
-    page.locator(f"#{LIST}inputResno_1").wait_for(timeout=30000)
+    first = page.locator(f"#{LIST}inputResno_1")
+
+    def ready() -> bool:
+        c._raise_if_login_page(page)
+        return first.is_visible()
+    c._wait_until(ready, 30, "부속서류 조회")
     for index, part in ((1, rrn[:6]), (2, rrn[6:])):
         field = page.locator(f"#{LIST}inputResno_{index}")
         field.click()
@@ -101,6 +104,15 @@ def _lookup(page, tax: str, rrn: str, receipt_no: str):
     row = page.locator(f"[id^='{LIST}'] tbody tr:has-text('{receipt_no}')").filter(visible=True)
     c._wait_until(lambda: row.count() == 1, 15, "접수번호 행")
     return row
+
+
+def _lookup_after_submit(page, tax: str, rrn: str, receipt_no: str):
+    """제출 뒤 다시 조회한다. 이때 로그인 끊김이면 다시 로그인·재시도하지 않고 멈춘다(제출 여부 불명확)."""
+    try:
+        return _lookup(page, tax, rrn, receipt_no)
+    except c.SessionExpired:
+        raise RuntimeError("부속서류 제출 뒤 홈택스 로그인이 끊겼습니다. 홈택스 제출내역에서 제출 여부를 확인하세요. "
+                           "다시 제출하지 않습니다.") from None
 
 
 def _main_page(page):
@@ -121,59 +133,60 @@ def attach(tax: str, filing: Path, pdfs: list[Path], receipt_no: str | None = No
         state = checkpoint.read()
         if not check and _attached(state, receipt_no) in ("submitting", "submitted"):
             raise RuntimeError("이 신고에는 이 도구로 첨부서류를 냈거나 결과가 불명확합니다. 홈택스 제출내역을 확인하세요.")
-        message = c.login()
-        if not (message.endswith("로그인했습니다.") or message.startswith("이미")):
-            raise RuntimeError(message)
-        with hometax_page() as page:
-            page = _main_page(page)
-            if not login_module.is_logged_in(page):
-                raise RuntimeError("홈택스에 로그인되어 있지 않습니다.")
-            print("STEP 부속서류 조회", flush=True)
-            row = _lookup(page, tax, rrn, receipt_no)
-            text = row.inner_text()
-            print("  " + masked(text), flush=True)
-            if row_state(text, receipt_no, front) == "done":
-                raise RuntimeError("이 신고에는 이미 부속서류를 냈습니다(제출내역보기). 추가 제출은 홈택스 제출내역에서 하세요.")
-            print("STEP 첨부 파일 올리기", flush=True)
-            with page.context.expect_page(timeout=30000) as opened:
-                row.locator("button:has-text('첨부하기')").click()
-            popup = opened.value
-            popup.wait_for_load_state()
-            c._wait_until(lambda: c._file_frame(popup) is not None, 30, "첨부 파일선택")
-            c._file_frame(popup).locator("input[type=file]").first.set_input_files([str(p) for p in pdfs])
-            body = lambda: popup.locator("body").inner_text()  # noqa: E731
-            c._wait_until(lambda: all(p.name in body() for p in pdfs), 120, "첨부 목록")
-            for pdf in pdfs:
-                print(f"  첨부: {pdf.name} ({pdf.stat().st_size / 1024 / 1024:.1f}MB)", flush=True)
-            if check:
-                popup.close()
-                return {"receipt_no": receipt_no, "status": "checked", "files": [p.name for p in pdfs]}
-            messages: list[str] = []
+        # 첨부서류 제출 버튼을 누르기 전(첫 조회)의 로그인 끊김만 다시 로그인하고 다시 한다.
+        return c._with_relogin(lambda: _attach_logged_in(state, tax, rrn, front, receipt_no, pdfs, check))
 
-            def on_dialog(dialog) -> None:  # 제출 결과는 브라우저 알림으로 온다
-                messages.append(dialog.message)
-                dialog.accept() if DONE in dialog.message else dialog.dismiss()
 
-            popup.on("dialog", on_dialog)
-            _mark(state, receipt_no, "submitting", pdfs)
-            print("STEP 부속서류 제출", flush=True)
-            popup.locator("input[value='부속서류 제출하기']").first.click()
-            def answered() -> bool:
-                # 동기 Playwright는 브라우저를 부르는 동안에만 알림 이벤트를 처리한다. sleep만 하며 기다리면
-                # 완료 알림이 떠 있는 채 멈춘다(2026-10-30 증여세 실측). 본 화면에서 잠깐 기다려 이벤트를 돌린다.
-                page.wait_for_timeout(300)
-                return popup.is_closed() or bool(messages)
+def _attach_logged_in(state: dict, tax: str, rrn: str, front: str, receipt_no: str, pdfs: list[Path],
+                      check: bool) -> dict:
+    with hometax_page() as page:
+        page = _main_page(page)
+        print("STEP 부속서류 조회", flush=True)
+        row = _lookup(page, tax, rrn, receipt_no)
+        text = row.inner_text()
+        print("  " + masked(text), flush=True)
+        if row_state(text, receipt_no, front) == "done":
+            raise RuntimeError("이 신고에는 이미 부속서류를 냈습니다(제출내역보기). 추가 제출은 홈택스 제출내역에서 하세요.")
+        print("STEP 첨부 파일 올리기", flush=True)
+        with page.context.expect_page(timeout=30000) as opened:
+            row.locator("button:has-text('첨부하기')").click()
+        popup = opened.value
+        popup.wait_for_load_state()
+        c._wait_until(lambda: c._file_frame(popup) is not None, 30, "첨부 파일선택")
+        c._file_frame(popup).locator("input[type=file]").first.set_input_files([str(p) for p in pdfs])
+        body = lambda: popup.locator("body").inner_text()  # noqa: E731
+        c._wait_until(lambda: all(p.name in body() for p in pdfs), 120, "첨부 목록")
+        for pdf in pdfs:
+            print(f"  첨부: {pdf.name} ({pdf.stat().st_size / 1024 / 1024:.1f}MB)", flush=True)
+        if check:
+            popup.close()
+            return {"receipt_no": receipt_no, "status": "checked", "files": [p.name for p in pdfs]}
+        messages: list[str] = []
 
-            c._wait_until(answered, 300, "부속서류 제출 결과")
-            if messages and DONE not in messages[-1]:
-                raise RuntimeError(f"부속서류 제출 알림: {messages[-1]}")
-            # 완료 알림을 확인하면 창이 닫힌다. 목록을 다시 조회해 「제출내역보기」로 바뀌었는지 본다.
-            row = _lookup(page, tax, rrn, receipt_no)
-            if row_state(row.inner_text(), receipt_no, front) != "done":
-                raise RuntimeError("제출 뒤에도 「제출내역보기」가 보이지 않습니다. 홈택스 제출내역을 확인하세요.")
-            _mark(state, receipt_no, "submitted", pdfs)
-            print("부속서류 제출 완료", flush=True)
-            return {"receipt_no": receipt_no, "status": "submitted", "files": [p.name for p in pdfs]}
+        def on_dialog(dialog) -> None:  # 제출 결과는 브라우저 알림으로 온다
+            messages.append(dialog.message)
+            dialog.accept() if DONE in dialog.message else dialog.dismiss()
+
+        popup.on("dialog", on_dialog)
+        _mark(state, receipt_no, "submitting", pdfs)
+        print("STEP 부속서류 제출", flush=True)
+        popup.locator("input[value='부속서류 제출하기']").first.click()
+        def answered() -> bool:
+            # 동기 Playwright는 브라우저를 부르는 동안에만 알림 이벤트를 처리한다. sleep만 하며 기다리면
+            # 완료 알림이 떠 있는 채 멈춘다(2026-10-30 증여세 실측). 본 화면에서 잠깐 기다려 이벤트를 돌린다.
+            page.wait_for_timeout(300)
+            return popup.is_closed() or bool(messages)
+
+        c._wait_until(answered, 300, "부속서류 제출 결과")
+        if messages and DONE not in messages[-1]:
+            raise RuntimeError(f"부속서류 제출 알림: {messages[-1]}")
+        # 완료 알림을 확인하면 창이 닫힌다. 목록을 다시 조회해 「제출내역보기」로 바뀌었는지 본다.
+        row = _lookup_after_submit(page, tax, rrn, receipt_no)
+        if row_state(row.inner_text(), receipt_no, front) != "done":
+            raise RuntimeError("제출 뒤에도 「제출내역보기」가 보이지 않습니다. 홈택스 제출내역을 확인하세요.")
+        _mark(state, receipt_no, "submitted", pdfs)
+        print("부속서류 제출 완료", flush=True)
+        return {"receipt_no": receipt_no, "status": "submitted", "files": [p.name for p in pdfs]}
 
 
 def main(argv: list[str]) -> int:

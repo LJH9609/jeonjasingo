@@ -149,20 +149,28 @@ class SessionExpired(RuntimeError):
     """머리글은 로그인 상태였는데 메뉴를 열자 홈택스가 로그인 화면을 냈다(서버 쪽 세션 만료)."""
 
 
-def _open_conversion(page, tax: str, filing: Path | None = None) -> None:
-    page.goto(MENU_URL.format(code=TAXES[tax][0]))
-    popups.handle(page)
+def _raise_if_login_page(page) -> None:
     # 2026-11-05 실측: 오래 둔 창은 머리글에 「로그아웃」이 남아 「이미 로그인」으로 보았지만, 메뉴를 열자
     # 로그인 화면이 떠 파일변환신고를 30초 기다리다 멈췄다. 로그인 화면이면 바로 알려 다시 로그인하게 한다.
     if login_module.on_login_page(page):
         raise SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+
+
+def _open_menu(page, tax: str) -> None:
+    """세목 메뉴(신고서 제출 화면)를 연다. 로그인 끊김이면 SessionExpired."""
+    page.goto(MENU_URL.format(code=TAXES[tax][0]))
+    popups.handle(page)
+    _raise_if_login_page(page)
+
+
+def _open_conversion(page, tax: str, filing: Path | None = None) -> None:
+    _open_menu(page, tax)
     page.get_by_text("파일변환신고", exact=True).filter(visible=True).first.click()
     chose = False
     for _ in range(60):
         if _file_frame(page) is not None:
             return
-        if login_module.on_login_page(page):
-            raise SessionExpired("홈택스 로그인이 끊겨 있습니다.")
+        _raise_if_login_page(page)
         if tax == "양도소득세" and not chose and filing is not None:
             kind = transfer_kind(filing)
             option = page.get_by_text(kind, exact=False).filter(visible=True) if kind else None
@@ -543,14 +551,14 @@ def _save_receipts(page, receipt_no: str, out_dir: Path, payment: bool | None,
 
 
 def fetch_receipts(receipt_no: str, out_dir: Path, tax: str = "증여세") -> dict[str, str]:
-    """이미 접수된 신고의 접수증(·납부서)만 다시 받는다(로그인되어 있어야 한다)."""
+    """이미 접수된 신고의 접수증(·납부서)만 다시 받는다. 조회만 하므로 로그인 끊김이면 다시 로그인한다."""
     tax = tax_name(tax)
-    with checkpoint.locked(), hometax_page() as page:
-        if not login_module.is_logged_in(page):
-            raise RuntimeError("홈택스에 로그인되어 있지 않습니다.")
-        page.goto(MENU_URL.format(code=TAXES[tax][0]))
-        popups.handle(page)
-        return _save_receipts(page, receipt_no, out_dir, None)
+
+    def action():
+        with checkpoint.locked(), hometax_page() as page:
+            _open_menu(page, tax)
+            return _save_receipts(page, receipt_no, out_dir, None)
+    return _with_relogin(action)
 
 
 def _wait_receipt(page, timeout: float = 60.0) -> None:

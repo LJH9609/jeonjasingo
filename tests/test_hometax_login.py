@@ -82,3 +82,46 @@ def test_tab_that_never_opens_stops_with_a_clear_message(monkeypatch):
     with pytest.raises(RuntimeError, match='아이디 로그인 칸'):
         login._open_id_login(page, 'synthetic-user', 'synthetic-password')
     assert not any(name == '로그인' for name, _ in page.events)
+
+
+def test_password_is_not_typed_again_when_the_certificate_window_shows_a_failure():
+    # 2026-11-07 실측: 창 안의 「인증서 로그인에 실패하였습니다」를 보지 못하고 비밀번호를 세 번 넣었다.
+    typed = []
+
+    class Field:
+        def __init__(self, text=""):
+            self.text = text
+
+        def count(self):
+            return 1
+
+        def is_visible(self):
+            return True
+
+        def filter(self, **kwargs):
+            return self
+
+        @property
+        def first(self):
+            return self
+
+        def inner_text(self):
+            return self.text
+
+        def click(self):
+            typed.append('click')
+
+        def press_sequentially(self, value, delay=0):
+            typed.append('typed')
+
+    class Frame:
+        def locator(self, selector):
+            return Field("인증서 로그인에 실패하였습니다.\n다시 시도해 주세요.") if selector == "#alert_msg" else Field()
+
+    class Page:
+        def frame(self, name):
+            return Frame()
+
+    with pytest.raises(RuntimeError, match='더 넣지 않습니다'):
+        login._sign(Page(), 'synthetic-password')
+    assert typed == []

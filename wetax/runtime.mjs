@@ -53,6 +53,23 @@ async function dismissKeyboardNotice(page, config) {
   if (selector) { await cancelled(config); await page.click(selector); }
 }
 
+// 회계파일신고 화면을 연다. 머리글에 「로그아웃」이 남아 있어도 로그인 끊김이면 위택스가 로그인 화면을 낸다
+// (2026-11-05 홈택스 실측과 같은 구조). 「다음」(서식검증)을 누르기 전이므로 자동 로그인을 한 번 하고 다시 연다.
+async function openUpload(page, config, emit, driver) {
+  for (let attempt = 0; ; attempt++) {
+    await page.goto(UPLOAD_URL);
+    await page.waitForFunction(() => {
+      const shown = text => [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === text && e.getClientRects().length);
+      return !!document.querySelector('input[type="file"]') || (shown("로그인") && !shown("로그아웃"));
+    }, undefined, { timeout: 30000 });
+    if (await page.evaluate(() => !!document.querySelector('input[type="file"]'))) return;
+    if (attempt || !driver?.login) throw new Error("위택스 로그인이 끊겨 있습니다. 다시 로그인한 뒤 검증하세요.");
+    emit("STEP 로그인: 끊긴 로그인 다시 하기");
+    await cancelled(config);
+    await driver.login(config);
+  }
+}
+
 export async function run(config, emit = message => console.log(message), driver = null) {
   let lock;
   let state;
@@ -96,8 +113,7 @@ export async function run(config, emit = message => console.log(message), driver
     }
     if (config.action !== "submit") {
       emit("STEP 위택스 양도소득분 회계파일신고");
-      await page.goto(UPLOAD_URL);
-      await page.waitForSelector('input[type="file"]', { timeout: 30000 });
+      await openUpload(page, config, emit, driver);
       await dismissKeyboardNotice(page, config);
       await cancelled(config);
       await fileHash(config);

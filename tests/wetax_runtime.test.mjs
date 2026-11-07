@@ -81,6 +81,7 @@ async function fixture(t, options={}) {
       const source=fn.toString();
       if (source.includes('e.textContent.trim() === "로그아웃"')) return options.loggedIn ?? true;
       if (source.includes('querySelectorAll("h1,h2')) return null;
+      if (source.includes("!!document.querySelector('input[type=\"file\"]')")) return options.uploadReady ? options.uploadReady.shift() : true;
       if (source.includes('dataset.yangdoseoksaValidation = value')) {screen.marker=arg;return;}
       if (source.includes('body:document.body.innerText')) return {pathname:RESULT_PATH,body:options.result ?? "제출결과조회"};
       return {...screen,...options.view};
@@ -89,7 +90,7 @@ async function fixture(t, options={}) {
   const task={spaceId:42,page(){return page;},async handOff(){calls.push(["handoff"]);}};
   globalThis.taskSpace=async()=>task;
   globalThis.takeOverTaskSpace=async()=>{calls.push(["takeover"]);return task;};
-  return {dir,config,calls,screen};
+  return {dir,config,calls,screen,task};
 }
 
 test("prepare는 업로드·검증만 하고 제출 버튼을 누르지 않는다", async t => {
@@ -194,4 +195,22 @@ test("로그인 인계 뒤 사용자 명시적 이어가기에서만 조작권�
   await run({...config,resume_login:true});
   assert.equal(calls.filter(c=>c[0]==="takeover").length,1);
   assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).status,"validated");
+});
+
+test("회계파일신고 화면이 로그인 화면이면 자동 로그인을 한 번 하고 다시 연다",async t=>{
+  const {config,calls,task}=await fixture(t,{uploadReady:[false,true]});
+  const driver={async connect(){return task;},async login(){calls.push(["login"]);}};
+  await run(config,()=>{},driver);
+  assert.equal(calls.filter(c=>c[0]==="login").length,1);
+  assert(calls.some(c=>c[0]==="upload"));
+});
+
+test("다시 로그인해도 끊겨 있으면 파일을 올리지 않고 멈춘다",async t=>{
+  const {config,calls,task}=await fixture(t,{uploadReady:[false,false]});
+  const driver={async connect(){return task;},async login(){calls.push(["login"]);}};
+  const lines=[];
+  await run(config,line=>lines.push(line),driver);
+  assert.equal(calls.filter(c=>c[0]==="login").length,1);
+  assert(!calls.some(c=>c[0]==="upload"));
+  assert(lines.some(l=>l.startsWith("ERROR") && l.includes("끊겨")));
 });

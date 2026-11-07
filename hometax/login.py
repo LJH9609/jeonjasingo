@@ -36,11 +36,25 @@ def _cert_password(page):
     return field if field.count() and field.is_visible() else None
 
 
+def _cert_alert(page) -> str:
+    """인증서 선택창 안에 그려진 알림 문구(없으면 ""). 브라우저 알림이 아니라 dialog 이벤트로 오지 않는다."""
+    frame = page.frame(name="dscert")
+    if frame is None:
+        return ""
+    alert = frame.locator("#alert_msg").filter(visible=True)
+    return " ".join(alert.first.inner_text().split()) if alert.count() else ""
+
+
 def _sign(page, password: str) -> None:
     """인증서 목록에서 선택된 인증서(홈택스가 기본 선택)로 서명한다."""
     field = _cert_password(page)
     if field is None:
         raise RuntimeError("인증서 선택창이 떠 있지 않습니다.")
+    # 2026-11-07 실측: 창 안에 「인증서 로그인에 실패하였습니다」가 떠 있는데도 비밀번호 칸이 보여 세 번 넣었다.
+    # 비밀번호가 틀린 경우라면 인증서가 잠길 수 있으므로 창 안에 알림이 보이면 더 넣지 않는다.
+    alert = _cert_alert(page)
+    if alert:
+        raise RuntimeError(f"인증서 창에 「{alert[:80]}」 알림이 떠 있어 비밀번호를 더 넣지 않습니다. Chrome 화면을 확인하세요.")
     # MagicLine은 키 입력 이벤트로 값을 받으므로 fill 대신 한 글자씩 실제 키를 보낸다.
     field.click()
     field.press_sequentially(password, delay=40)
