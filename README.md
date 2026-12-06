@@ -15,7 +15,10 @@
 ```
 
 - 화면용 `.venv`(PySide6)를 만들고, 실제 브라우저 조작용 시스템 Python(`py`)에 `requirements-browser.txt`(Playwright·pywin32·pywinauto, 위택스 납부서 확인용 pypdf, 스캔 나누기용 pymupdf·Windows OCR)를, `wetax/`에 Node 의존성을 설치한 뒤 자동 검증을 돌린다.
-- 홈택스 로그인 저장: `py -m hometax.login save "<(홈택스)아이디, 비밀번호.txt>"` → DPAPI 암호문으로 저장한다. 위택스는 「위택스 신고」 창의 「자동 로그인 설정」.
+- 로그인 정보 설정(공통 로그인 금고 `JHLoginVault`):
+  - 홈택스: 「홈택스 신고」 창의 **「홈택스 로그인 설정」** 버튼(공통 금고 `hometax` 카드 창). 저장 시 `(저장)\홈택스 조회` 무수정 호환을 위한 호환 사본이 함께 연동된다. 구형 평문 txt 방식(`py -m hometax.login save "<파일>"`)은 호환용으로만 남아 있으며 카드 창 사용을 권장한다.
+  - 위택스: 「위택스 신고」 창의 **「자동 로그인 설정」** 버튼(공통 금고 `cert` 카드 창, 지방세 프로그램과 공동인증서 단일화). 로그인 금고가 설치되지 않은 환경에서는 기존 입력 창(`save-stdin`)으로 폴백한다.
+  - 비밀번호가 거절되면 공통 금고에 잠금(`AUTH_BLOCKED`, 종료 코드 4)이 공유되어 전자신고·지방세·홈택스 조회가 자동으로 재시도하지 않는다. 미등록 시 종료 코드 3(`NEED_LOGIN`)으로 안내한다.
 - 접수증 이름 바꾸기는 같은 폴더의 `파일명변경기`(또는 환경변수 `YANGDOSEOKSA_RENAMER_DIR`)를 쓴다.
 
 ## 실행
@@ -47,11 +50,12 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply "�
 
 ## 저장 위치
 
-양도석사 시절 위치를 그대로 쓴다. 바꾸면 저장된 로그인·재제출 방지 이력이 끊긴다.
+로그인 정보의 원본은 공통 로그인 금고(`%LOCALAPPDATA%\JHLoginVault\`)이며, 재제출 방지 이력 위치(`%LOCALAPPDATA%\yangdoseoksa\`)만 고정한다.
 
-- `%LOCALAPPDATA%\yangdoseoksa\hometax_credentials.json`, `wetax_credentials.json`: 로그인 암호문(현재 Windows 사용자만 복호화)
-- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 제출 이력(`automation.json`)·잠금·실행 기록(`logs\`)
+- `%LOCALAPPDATA%\JHLoginVault\`: 공통 로그인 금고 원본(`hometax`·`cert` DPAPI 암호문, 현재 Windows 사용자만 복호화)
+- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 재제출 방지 이력(`automation.json`)·잠금·실행 기록(`logs\`)
 - `%LOCALAPPDATA%\yangdoseoksa\hometax-chrome`, `wetax-chrome`, `wetax\`: 전용 Chrome 프로필·위택스 상태
+- `%LOCALAPPDATA%\yangdoseoksa\hometax_credentials.json`, `wetax_credentials.json`: 구형 이중 읽기 및 홈택스 조회용 호환 사본(금고 값으로 실제 로그인에 성공한 뒤 사용자 확인을 받아 정리하며 자동 삭제하지 않는다)
 
 ## 검증
 

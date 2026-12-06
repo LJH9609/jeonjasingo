@@ -83,7 +83,14 @@ export const chromeDriver = {
       const result=await execute(config.python_executable,["-m","wetax.login","login"],
         {cwd:config.repo_root,windowsHide:true,encoding:"utf8",timeout:120000});
       if (!result.stdout.includes('"logged_in":true')) throw new Error("not-logged-in");
-    } catch {
+    } catch (err) {
+      const out = String(err?.stdout || "");
+      if (err?.code === 4 || out.includes("AUTH_BLOCKED")) {
+        throw new Error("공동인증서 비밀번호가 직전 로그인에서 거절되어 잠금 방지 중입니다. 「자동 로그인 설정」에서 비밀번호를 확인한 뒤 다시 저장하세요.");
+      }
+      if (err?.code === 3 || out.includes("NEED_LOGIN")) {
+        throw new Error("위택스 자동 로그인 설정이 없습니다. 「자동 로그인 설정」에서 공동인증서 정보를 먼저 등록하세요.");
+      }
       throw new Error("위택스 자동 로그인을 완료하지 못했습니다. 「자동 로그인 설정」과 Chrome의 인증 안내를 확인하세요.");
     }
   },

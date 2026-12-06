@@ -13,7 +13,7 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checkpoint
+from . import checkpoint, credentials
 
 KEEP = 50  # 최근 기록 파일 수
 
@@ -29,8 +29,9 @@ class _Tee:
         self.stream, self.file, self.partial = stream, file, ""
 
     def write(self, text: str) -> int:
-        self.stream.write(text)
-        lines = (self.partial + text).split("\n")
+        safe_text = credentials.mask_text(text)
+        self.stream.write(safe_text)
+        lines = (self.partial + safe_text).split("\n")
         self.partial = lines.pop()
         for line in lines:
             self.file.write(f"{time.strftime('%H:%M:%S')} {line}\n")
@@ -86,8 +87,8 @@ def recording(command: str):
 
 
 def exception() -> None:
-    """처리 중인 예외의 전체 추적을 화면이 아닌 기록 파일에만 쓴다."""
+    """처리 중인 예외의 전체 추적을 비밀 마스킹 후 화면이 아닌 기록 파일에만 쓴다."""
     if _active:
         tee = _active[-1]
-        tee.file.write(traceback.format_exc())
+        tee.file.write(credentials.mask_text(traceback.format_exc()))
         tee.file.flush()

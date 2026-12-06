@@ -20,6 +20,10 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout,
 )
 
+from hometax import credentials as hometax_credentials
+
+from . import vault_ui
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -79,6 +83,7 @@ class HometaxDialog(QDialog):
         self.step = ""
         self.output = ""
         self.cancelled = False
+        self.vault_service = "hometax"
 
         layout = QVBoxLayout(self)
         pick = QHBoxLayout()
@@ -98,6 +103,15 @@ class HometaxDialog(QDialog):
         out_row.addWidget(self.out_dir, 1)
         out_row.addWidget(out_browse)
         layout.addLayout(out_row)
+
+        vault_row = QHBoxLayout()
+        self.vault_status_label = QLabel()
+        self.vault_status_label.setWordWrap(True)
+        self.login_settings_button = QPushButton("홈택스 로그인 설정")
+        self.login_settings_button.clicked.connect(self.configure_hometax_login)
+        vault_row.addWidget(self.vault_status_label, 1)
+        vault_row.addWidget(self.login_settings_button)
+        layout.addLayout(vault_row)
 
         self.summary = QLabel("신고 파일을 고르고 「신고 진행」을 누르세요. 로그인부터 접수증·납부서 저장과 "
                               "파일명 변경까지 확인 없이 한 번에 진행합니다. 접수증·납부서는 위 저장 폴더에 둡니다.")
@@ -123,6 +137,38 @@ class HometaxDialog(QDialog):
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(180)
         layout.addWidget(self.log, 1)
+        self.refresh_vault_status()
+
+    def refresh_vault_status(self) -> vault_ui.VaultUiStatus:
+        """복호화 없이 현재 공통 로그인 금고의 등록·잠금 상태를 화면에 표시한다."""
+        status = vault_ui.inspect_status(self.vault_service)
+        self.vault_status_label.setText(status.text)
+        self.vault_status_label.setStyleSheet(status.style)
+        return status
+
+    def configure_hometax_login(self) -> bool:
+        """공통 로그인 금고의 별도 프로세스 카드 창(`card hometax`)을 열어 로그인 정보를 설정한다."""
+        if not vault_ui.is_vault_available():
+            QMessageBox.information(
+                self,
+                "홈택스 로그인 설정",
+                "로그인 금고가 이 PC에 없거나 비활성화되어 있습니다.\n"
+                "도구연결 「받기·올리기」로 로그인 금고를 받아 주세요.",
+            )
+            return False
+        try:
+            changed, message = vault_ui.open_card("hometax", sync_hometax_compat=True)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "홈택스 로그인 설정",
+                hometax_credentials.mask_text(str(exc)),
+            )
+            return False
+        self.refresh_vault_status()
+        if changed and message:
+            self.log.appendPlainText(f"■ {message}")
+        return changed
 
     def filing(self) -> Path | None:
         text = self.path.text().strip().strip('"')
@@ -148,6 +194,7 @@ class HometaxDialog(QDialog):
         self.cancel_button.setEnabled(busy)
         self.path.setEnabled(not busy)
         self.out_dir.setEnabled(not busy)
+        self.login_settings_button.setEnabled(not busy)
 
     def run(self, step: str, *args: str):
         command = python_command() + list(args)
@@ -178,6 +225,7 @@ class HometaxDialog(QDialog):
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        self.refresh_vault_status()
         if self.cancelled:
             submitted = "STEP 제출" in self.output
             self.log.appendPlainText("■ 취소했습니다." + (
