@@ -7,7 +7,7 @@
 ```text
 전자신고/
 ├── 전자신고.cmd · run.pyw         → 실행(더블클릭, 둘 중 아무거나)
-├── main.py · setup.ps1             → 진입점(양도석사가 인수와 함께 실행)·최초 준비
+├── main.py · setup.ps1 · vault_link.py → 진입점(양도석사가 인수와 함께 실행)·최초 준비·공통 로그인 금고 연결
 ├── submit_ui/                      → 시작 창과 홈택스·위택스·일괄 신고 창(PySide6, .venv)
 ├── hometax/                        → 홈택스 브라우저 조작·스캔 나누기(시스템 Python + Playwright·pymupdf). hometax/AGENTS.md
 ├── wetax/                          → 위택스 브라우저 조작(Python + Node). Ego Lite 검증·Chrome 제출
@@ -18,8 +18,8 @@
 ## 반드시 지킬 사항
 
 - 실제 제출은 되돌릴 수 없다. 에이전트가 직접 실행할 때는 제출 전에 사용자 승인을 받는다. 가상·시험 자료는 제출하지 않는다. 다른 고객의 신고내역은 조회만 하고 삭제 요청·재제출을 하지 않는다.
-- 아이디·비밀번호·인증서 비밀번호는 DPAPI 암호문으로만 다룬다. 값을 출력·기록·캡처·명령 인수에 넣지 않는다. 에이전트는 평문 비밀번호 파일을 읽거나 로그인 칸에 직접 입력하지 않는다.
-- `%LOCALAPPDATA%\yangdoseoksa\` 아래 저장 위치와 DPAPI 엔트로피(`yangdoseoksa-wetax` 등)는 바꾸지 않는다. 저장된 로그인과 재제출 방지 이력이 끊긴다.
+- 아이디·비밀번호·인증서 비밀번호는 공통 로그인 금고(`JHLoginVault`, Windows DPAPI)로만 다룬다. 값을 출력·기록·캡처·명령 인수에 넣지 않는다. 에이전트는 평문 비밀번호 파일을 읽거나 로그인 칸에 직접 입력하지 않고 항목 이름과 로그인 명령(`py -m hometax.login login`, `py -m wetax.login login`)만 사용한다.
+- 로그인 정보의 원본은 공통 로그인 금고(`JHLoginVault`, `%LOCALAPPDATA%\JHLoginVault\`)이며, 재제출 방지 이력 위치(`%LOCALAPPDATA%\yangdoseoksa\`)만 고정한다. 과도기에는 기존 `hometax_credentials.json`·`wetax_credentials.json`(DPAPI 엔트로피 `yangdoseoksa-wetax` 등)을 이중 읽기로 지원하며, 옛 저장 파일은 금고 값으로 실제 로그인에 성공한 뒤 사용자 확인을 받아 정리하고 자동 삭제하지 않는다.
 - 양도석사가 쓰는 실행 인수 `main.py hometax|wetax|batch [--tax 세목] [파일...]`을 바꾸면 양도석사 `yangdoseoksa/submit_launcher.py`도 함께 바꾼다(`tests/test_main_window.py`).
 - 실제 고객 신고 파일·접수증·납부서를 Git에 넣지 않는다.
 - 세부 규칙은 `hometax/AGENTS.md`(홈택스 화면 알림·대기·요소 ID·실행 기록)를 따른다.

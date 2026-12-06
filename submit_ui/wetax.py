@@ -8,9 +8,11 @@ import subprocess
 from PySide6.QtCore import QProcess, QProcessEnvironment
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox, QPushButton
 
+from hometax import credentials as hometax_credentials
 from wetax.conversion import configuration, work_dir
 from wetax.ego import command
 
+from . import vault_ui
 from .hometax import ROOT, HometaxDialog, parse_result, python_command
 
 
@@ -39,6 +41,9 @@ class WetaxDialog(HometaxDialog):
         controls.addWidget(self.validate_button)
         controls.addWidget(self.credentials_button)
         self.layout().insertLayout(0, controls)
+        self.vault_service = "cert"
+        self.login_settings_button.hide()
+        self.refresh_vault_status()
         self.config: dict | None = None
 
     def browse(self):
@@ -58,6 +63,20 @@ class WetaxDialog(HometaxDialog):
         self.launch("run")
 
     def configure_login(self):
+        if vault_ui.is_vault_available():
+            try:
+                changed, message = vault_ui.open_card("cert")
+            except Exception as exc:
+                QMessageBox.warning(
+                    self,
+                    "위택스 자동 로그인",
+                    hometax_credentials.mask_text(str(exc)),
+                )
+                return
+            self.refresh_vault_status()
+            if changed and message:
+                self.log.appendPlainText(f"■ {message}")
+            return
         name, ok = QInputDialog.getText(self, "위택스 자동 로그인", "인증서 이름(여러 인증서가 있으면 구별할 이름을 입력)")
         if not ok:
             return
@@ -75,6 +94,7 @@ class WetaxDialog(HometaxDialog):
             return
         finally:
             password = ""
+        self.refresh_vault_status()
         QMessageBox.information(self, "위택스 자동 로그인", "현재 Windows 사용자만 읽을 수 있게 암호화해 저장했습니다. 자동 로그인은 Chrome에서만 실행합니다.")
 
     def launch(self, action: str):
@@ -129,6 +149,7 @@ class WetaxDialog(HometaxDialog):
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        self.refresh_vault_status()
         try:
             result, error = parse_result(self.output)
         except (ValueError, TypeError):

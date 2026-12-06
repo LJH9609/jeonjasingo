@@ -571,8 +571,17 @@ def _wait_receipt(page, timeout: float = 60.0) -> None:
         if _visible(page, "접수 되었습니다"):
             return
         if signed < 2 and login_module._cert_password(page) is not None:
-            _, password = credentials.load()
-            login_module._sign(page, password)
+            loaded = credentials.load()
+            if isinstance(loaded, credentials.HometaxCredentials):
+                login_module._sign(
+                    page,
+                    loaded.cert_password,
+                    source_service=loaded.cert_source,
+                    vault=loaded.vault,
+                )
+            else:
+                _, password = loaded
+                login_module._sign(page, password)
             login_module._wait_cert_closed(page)
             signed += 1
             print("STEP 전자서명", flush=True)
@@ -729,11 +738,25 @@ def _main(argv: list[str], log: Path | None) -> int:
                 print(saved["payment_error"])
             print("RESULT " + json.dumps(saved, ensure_ascii=False))
             return 0
-    except Exception as exc:  # 화면에 사유를 그대로 보인다
+    except credentials.NeedLoginError as exc:
+        runlog.exception()
+        if log is not None:
+            print(f"실행 기록: {log}")
+        print(f"NEED_LOGIN {exc.item_ref}")
+        print(f"ERROR {credentials.mask_text(str(exc))}")
+        return credentials.EXIT_NEED_LOGIN
+    except (credentials.AuthBlockedCredentialError, credentials.AuthRejectedError) as exc:
+        runlog.exception()
+        if log is not None:
+            print(f"실행 기록: {log}")
+        print(f"AUTH_BLOCKED {exc.item_ref}")
+        print(f"ERROR {credentials.mask_text(str(exc))}")
+        return credentials.EXIT_AUTH_BLOCKED
+    except Exception as exc:  # 화면에 사유를 그대로 보인다(비밀 원문은 마스킹)
         runlog.exception()  # 멈춘 줄은 기록 파일의 추적에 남긴다(2026-10-27)
         if log is not None:
             print(f"실행 기록: {log}")
-        print(f"ERROR {exc}")
+        print(f"ERROR {credentials.mask_text(str(exc))}")
         return 1
     print(__doc__)
     return 2

@@ -1,20 +1,68 @@
-"""홈택스 아이디 로그인.
+"""홈택스 아이디 로그인(공통 로그인 금고 연동).
 
-사용법 (사용자가 직접 실행):
-  py -m hometax.login save "D:\\...\\(홈택스)아이디, 비밀번호.txt"   # DPAPI 암호문으로 저장
+권장 등록 방법:
+  「홈택스 신고」 창의 「홈택스 로그인 설정」 또는 `py -m jhvault card hometax`
+
+사용법:
   py -m hometax.login login                                          # 전용 Chrome에서 로그인(인증서 창 포함)
   py -m hometax.login sign                                           # 떠 있는 인증서 창에 서명
+  py -m hometax.login save "D:\\...\\(홈택스)아이디, 비밀번호.txt"   # (구형 호환) txt 파일에서 금고로 저장
 """
 from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from . import credentials, popups, runlog
 from .browser import hometax_page
 
 FRAME = "#mf_txppWframe_"  # 2026-10-19 로그인 상자 ID 앞부분(10-21 이후 loginboxFrame_ 아래로 바뀜, _open_id_login 참고)
+
+_AUTH_REJECTED_PATTERNS: tuple[str, ...] = (
+    "비밀번호가 틀",
+    "비밀번호가 일치하지",
+    "비밀번호 오류",
+    "비밀번호가 잘못",
+    "비밀번호를 잘못",
+    "비밀번호가 올바르지",
+    "비밀번호가 맞지",
+    "암호가 틀",
+    "암호가 일치하지",
+    "암호 오류",
+    "암호가 잘못",
+    "암호를 잘못",
+    "인증서 로그인에 실패",
+    "아이디 또는 비밀번호",
+    "아이디/비밀번호가 일치하지",
+    "로그인에 실패",
+)
+
+
+def _is_auth_rejected_message(text: str) -> bool:
+    """비밀번호·인증서 암호 거절의 명확한 안내 문구인지 판정한다.
+
+    시간 초과·화면 변경·단순 안내(예: 비밀번호 변경 안내)에는 반응하지 않는다.
+    """
+    if not text:
+        return False
+    normalized = " ".join(str(text).split())
+    return any(pattern in normalized for pattern in _AUTH_REJECTED_PATTERNS)
+
+
+def _unpack_credentials(loaded: Any) -> credentials.HometaxCredentials:
+    if isinstance(loaded, credentials.HometaxCredentials):
+        return loaded
+    user_id, password = loaded
+    return credentials.HometaxCredentials(
+        user_id=user_id,
+        password=password,
+        cert_password=password,
+        cert_source="hometax",
+        source="legacy",
+        vault=None,
+    )
 
 
 def is_logged_in(page) -> bool:
@@ -45,7 +93,7 @@ def _cert_alert(page) -> str:
     return " ".join(alert.first.inner_text().split()) if alert.count() else ""
 
 
-def _sign(page, password: str) -> None:
+def _sign(page, password: Any, *, source_service: str = "hometax", vault: Any = None) -> None:
     """인증서 목록에서 선택된 인증서(홈택스가 기본 선택)로 서명한다."""
     field = _cert_password(page)
     if field is None:
@@ -54,14 +102,22 @@ def _sign(page, password: str) -> None:
     # 비밀번호가 틀린 경우라면 인증서가 잠길 수 있으므로 창 안에 알림이 보이면 더 넣지 않는다.
     alert = _cert_alert(page)
     if alert:
-        raise RuntimeError(f"인증서 창에 「{alert[:80]}」 알림이 떠 있어 비밀번호를 더 넣지 않습니다. Chrome 화면을 확인하세요.")
+        safe_alert = credentials.mask_text(alert)
+        message = (
+            f"인증서 창에 「{safe_alert[:80]}」 알림이 떠 있어 비밀번호를 더 넣지 않습니다. "
+            "Chrome 화면을 확인하세요."
+        )
+        if _is_auth_rejected_message(safe_alert):
+            credentials.report_login(source_service, ok=False, reason="auth_rejected", vault=vault)
+            raise credentials.AuthRejectedError(source_service, message)
+        raise RuntimeError(message)
     # MagicLine은 키 입력 이벤트로 값을 받으므로 fill 대신 한 글자씩 실제 키를 보낸다.
     field.click()
-    field.press_sequentially(password, delay=40)
+    credentials.use_secret(password, lambda pw: field.press_sequentially(pw, delay=40))
     page.frame(name="dscert").locator("#btn_confirm_iframe").click()
 
 
-def _open_id_login(page, user_id: str, password: str) -> None:
+def _open_id_login(page, user_id: str, password: Any) -> None:
     """머리글 「로그인」 → 「아이디 로그인」 탭 → 아이디·비밀번호 → 「로그인」.
 
     2026-10-21 홈택스가 로그인 상자 요소 ID를 `mf_txppWframe_loginboxFrame_…`로 바꿔 종전 ID(anchor15·iptUserId·
@@ -73,7 +129,8 @@ def _open_id_login(page, user_id: str, password: str) -> None:
         page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
     _show_id_form(page, tab)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
-    page.locator("input[id$='_iptUserPw']:visible").first.fill(password)
+    pw_field = page.locator("input[id$='_iptUserPw']:visible").first
+    credentials.use_secret(password, lambda pw: pw_field.fill(pw))
     submit = page.get_by_role("button", name="로그인", exact=True).filter(visible=True)
     if submit.count() != 1:
         raise RuntimeError("아이디 로그인 버튼을 한 개로 확인하지 못했습니다.")
@@ -137,13 +194,29 @@ def _wait_logged_in_or_cert(page, timeout: float = 20.0, notices: list[str] | No
 
 
 def _notice_message(notices: list[str]) -> str:
-    text = " / ".join(" ".join(m.split()) for m in notices)[:120]
+    text = credentials.mask_text(" / ".join(" ".join(m.split()) for m in notices))[:120]
     return f"로그인 중 처리 규칙에 없는 화면 알림이 떠서 멈췄습니다: 「{text}」 Chrome에서 알림을 확인하세요."
 
 
-def login() -> str:
-    """아이디 로그인 뒤 이어지는 인증서 창까지 같은 비밀번호로 처리한다(인증서 비밀번호가 같음)."""
-    user_id, password = credentials.load()
+def _handle_dialog_rejection(alerts: list[str], *, target: str, vault: Any, phase_message: str) -> str:
+    if any(_is_auth_rejected_message(msg) for msg in alerts):
+        credentials.report_login(target, ok=False, reason="auth_rejected", vault=vault)
+        raise credentials.AuthRejectedError(target, phase_message)
+    return phase_message
+
+
+def _handle_notice_rejection(notices: list[str], *, target: str, vault: Any) -> str:
+    msg = _notice_message(notices)
+    if any(_is_auth_rejected_message(n) for n in notices):
+        credentials.report_login(target, ok=False, reason="auth_rejected", vault=vault)
+        raise credentials.AuthRejectedError(target, msg)
+    return msg
+
+
+def login(*, vault: Any = None) -> str:
+    """아이디 로그인 뒤 이어지는 인증서 창까지 금고 우선순위(hometax.cert_password → cert → hometax.password)로 처리한다."""
+    loaded = credentials.load(vault=vault) if vault is not None else credentials.load()
+    creds = _unpack_credentials(loaded)
     print("STEP 로그인: 전용 Chrome 연결", flush=True)
     with hometax_page() as page:
         page.wait_for_load_state("domcontentloaded")
@@ -151,32 +224,79 @@ def login() -> str:
             return "이미 로그인되어 있습니다."
         if _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
-            _open_id_login(page, user_id, password)
+            _open_id_login(page, creds.user_id, creds.password)
         # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
-        # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않는다.
-        alerts: list[bool] = []
-        page.on("dialog", lambda d: (alerts.append(True), d.dismiss()))
+        # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않고 금고에 auth_rejected를 보고한다.
+        alerts: list[str] = []
+
+        def on_dialog(dialog) -> None:
+            raw_msg = getattr(dialog, "message", "")
+            if callable(raw_msg):
+                raw_msg = raw_msg()
+            alerts.append(credentials.mask_text(str(raw_msg or "")))
+            dialog.dismiss()
+
+        page.on("dialog", on_dialog)
         notices: list[str] = []
+        signed_any = False
         for attempt in range(3):
             state = _wait_logged_in_or_cert(page, notices=notices)
             if alerts:
-                return "로그인 중 확인되지 않은 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 자동 재시도하지 않습니다."
+                target = creds.cert_source if signed_any else "hometax"
+                return _handle_dialog_rejection(
+                    alerts,
+                    target=target,
+                    vault=creds.vault,
+                    phase_message="로그인 중 확인되지 않은 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 자동 재시도하지 않습니다.",
+                )
             if state == "notice":
-                return _notice_message(notices)
+                target = creds.cert_source if signed_any else "hometax"
+                return _handle_notice_rejection(notices, target=target, vault=creds.vault)
             if state != "cert":
                 break
             print(f"STEP 로그인: 인증서 서명 {attempt + 1}", flush=True)
-            _sign(page, password)
+            _sign(page, creds.cert_password, source_service=creds.cert_source, vault=creds.vault)
+            signed_any = True
             _wait_cert_closed(page)
+            post_alert = _cert_alert(page)
+            if post_alert:
+                safe_alert = credentials.mask_text(post_alert)
+                msg = (
+                    f"인증서 창에 「{safe_alert[:80]}」 알림이 떠 있어 비밀번호를 더 넣지 않습니다. "
+                    "Chrome 화면을 확인하세요."
+                )
+                if _is_auth_rejected_message(safe_alert):
+                    credentials.report_login(
+                        creds.cert_source, ok=False, reason="auth_rejected", vault=creds.vault
+                    )
+                    raise credentials.AuthRejectedError(creds.cert_source, msg)
+                return msg
             if alerts:
-                return "인증 중 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다."
+                return _handle_dialog_rejection(
+                    alerts,
+                    target=creds.cert_source,
+                    vault=creds.vault,
+                    phase_message="인증 중 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.",
+                )
         print("STEP 로그인: 완료 확인", flush=True)
         state = _wait_logged_in_or_cert(page, notices=notices)
+        if alerts:
+            target = creds.cert_source if signed_any else "hometax"
+            return _handle_dialog_rejection(
+                alerts,
+                target=target,
+                vault=creds.vault,
+                phase_message="로그인 중 확인되지 않은 알림이 떠서 멈췄습니다. Chrome 안내를 확인하세요. 자동 재시도하지 않습니다.",
+            )
         if state == "notice":
-            return _notice_message(notices)
+            target = creds.cert_source if signed_any else "hometax"
+            return _handle_notice_rejection(notices, target=target, vault=creds.vault)
         if state != "in":
             return "로그인 완료를 확인하지 못했습니다. 전용 Chrome 창의 안내(추가 인증·팝업)를 확인하세요."
         popups.handle(page)  # 세무대리인 전용 화면 → 확인, 화면축소 → 취소
+        credentials.report_login("hometax", ok=True, vault=creds.vault)
+        if signed_any and creds.cert_source not in ("hometax", "legacy"):
+            credentials.report_login(creds.cert_source, ok=True, vault=creds.vault)
         return "로그인했습니다."
 
 
@@ -191,31 +311,58 @@ def _wait_cert_closed(page, timeout: float = 10.0) -> None:
         time.sleep(0.3)
 
 
-def sign() -> str:
+def sign(*, vault: Any = None) -> str:
     """지금 떠 있는 인증서 선택창(제출 전자서명 등)에 저장된 비밀번호를 넣고 확인을 누른다."""
-    _, password = credentials.load()
+    loaded = credentials.load(vault=vault) if vault is not None else credentials.load()
+    creds = _unpack_credentials(loaded)
     with hometax_page() as page:
-        _sign(page, password)
+        _sign(page, creds.cert_password, source_service=creds.cert_source, vault=creds.vault)
         return "인증서 서명 확인을 눌렀습니다."
 
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     if len(argv) >= 2 and argv[0] == "save":
-        masked = credentials.save_from_file(Path(argv[1]))
-        print(f"저장했습니다: 아이디 {masked} → {credentials.STORE}")
-        return 0
+        try:
+            masked = credentials.save_from_file(Path(argv[1]))
+            print(f"저장했습니다: 아이디 {masked} (공통 로그인 금고 우선 저장·호환 사본 연동)")
+            print("안내: 평문 txt 파일 방식은 구형 호환용입니다. 앞으로는 「홈택스 로그인 설정」 카드 창을 사용하세요.")
+            return credentials.EXIT_OK
+        except Exception as exc:
+            print(f"ERROR {credentials.mask_text(str(exc))}")
+            return credentials.EXIT_ERROR
     if argv[:1] == ["login"]:
         with runlog.recording("login"):
             try:
                 print(login())
-            except Exception:
+                return credentials.EXIT_OK
+            except credentials.NeedLoginError as exc:
+                print(f"NEED_LOGIN {exc.item_ref}")
+                print(f"ERROR {credentials.mask_text(str(exc))}")
+                return credentials.EXIT_NEED_LOGIN
+            except (credentials.AuthBlockedCredentialError, credentials.AuthRejectedError) as exc:
+                print(f"AUTH_BLOCKED {exc.item_ref}")
+                print(f"ERROR {credentials.mask_text(str(exc))}")
+                return credentials.EXIT_AUTH_BLOCKED
+            except Exception as exc:
                 runlog.exception()
-                raise
-        return 0
+                print(f"ERROR {credentials.mask_text(str(exc))}")
+                return credentials.EXIT_ERROR
     if argv[:1] == ["sign"]:
-        print(sign())
-        return 0
+        try:
+            print(sign())
+            return credentials.EXIT_OK
+        except credentials.NeedLoginError as exc:
+            print(f"NEED_LOGIN {exc.item_ref}")
+            print(f"ERROR {credentials.mask_text(str(exc))}")
+            return credentials.EXIT_NEED_LOGIN
+        except (credentials.AuthBlockedCredentialError, credentials.AuthRejectedError) as exc:
+            print(f"AUTH_BLOCKED {exc.item_ref}")
+            print(f"ERROR {credentials.mask_text(str(exc))}")
+            return credentials.EXIT_AUTH_BLOCKED
+        except Exception as exc:
+            print(f"ERROR {credentials.mask_text(str(exc))}")
+            return credentials.EXIT_ERROR
     print(__doc__)
     return 2
 

@@ -133,6 +133,8 @@ def test_validation_and_execution_use_separate_browsers_and_checkpoints(tmp_path
 
 
 def test_login_setup_sends_secret_through_stdin_without_putting_it_in_arguments(window, monkeypatch):
+    # 금고 미설치·비활성화 환경에서는 기존 QInputDialog + save-stdin 경로로 폴백한다.
+    monkeypatch.setenv("JHVAULT_DISABLE", "1")
     secret = "synthetic-secret"
     answers = iter([("가상인증서", True), (secret, True)])
     calls = []
