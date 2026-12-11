@@ -67,7 +67,13 @@ async function fixture(t, options={}) {
   const screen=valid();
   const page={label:"p1",
     async url(){return "https://www.wetax.go.kr/etr/lit/b0703/B070301M11.do";},
-    async goto(url){calls.push(["goto",url]);}, async waitForSelector(){}, async waitForFunction(){},
+    async goto(url){
+      calls.push(["goto",url]);
+      // 검증 뒤(표식 있음) 업로드 화면으로 옮기면 제출 단추가 없는 화면이 된다. moveFails면 그대로 남는다(옮기기 실패).
+      if (screen.marker && url.endsWith("B070301M10.do") && !options.moveFails) {
+        screen.pathname="/etr/lit/b0703/B070301M10.do"; screen.submitVisible=false;
+      }
+    }, async waitForSelector(){}, async waitForFunction(){},
     async waitForURL(){}, async waitForLoadState(){},
     async setInputFiles(selector,files){calls.push(["upload",files]);},
     async click(selector){
@@ -271,4 +277,33 @@ test("기다리는 중 취소하면 누르기 전이면 이력을 되돌린다",
   assert(lines.some(m=>m.includes("제출 단추를 누르기 전이라 제출하지 않았습니다")));
   assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256],undefined);
   assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+});
+
+test("되돌리기 전에 화면을 제출 단추가 없는 곳으로 옮기지 못하면 이력을 지우지 않는다",async t=>{
+  const {config}=await fixture(t,{auto_submit:false,moveFails:true});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출 여부를 모릅니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+});
+
+test("확인 창이 떠 있으면(사용자가 누르는 중) 시간이 지나도 이력을 되돌리지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  const page=(await globalThis.taskSpace()).page();
+  page.info=async()=>({dialog:{type:"confirm",message:"제출하시겠습니까?"}});
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+  assert.equal(calls.filter(c=>c[0]==="goto" && c[1].endsWith("B070301M10.do")).length,1);  // 처음 업로드 화면만. 되돌리려 옮기지 않았다
+  assert(lines.some(m=>m.includes("제출 여부를 모릅니다")));
+});
+
+test("제출 단계에서 멈춘 파일은 다시 실행하면 「확인 필요」로 알리고 브라우저에 쓰지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,moveFails:true});
+  await run({...config,action:"run"});
+  const before=calls.length;
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(calls.length,before);
+  assert(lines.some(m=>m.includes("확인 필요 풀기")));
 });

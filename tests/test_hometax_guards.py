@@ -508,27 +508,92 @@ def test_user_submit_waits_without_clicking_and_saves_receipts_after_acceptance(
     assert entry == {"status": "submitted", "receipt_no": "123-2026-1-1234567890"}
 
 
-def test_user_submit_timeout_with_list_still_unsubmitted_gives_the_file_back(tmp_path, monkeypatch):
+def waiting(tmp_path, monkeypatch, *, messages=(), cert=None, still_on_list=False, goto_fails=False):
+    """「제출 대기」 시험 준비: 화면 안 알림·인증서 창·첫 화면으로 옮기기 결과를 가짜로 정한다."""
     filing, page, row = bind(tmp_path, monkeypatch)
     monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
-    monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
-    with pytest.raises(TimeoutError, match="자동 재제출하지 않습니다"):
+    monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: list(messages))
+    monkeypatch.setattr(conversion.login_module, "_cert_password", lambda page: cert)
+    moved = []
+
+    def goto(url):
+        if goto_fails:
+            raise RuntimeError("navigation failed")
+        moved.append(url)
+
+    page.goto = goto
+    # 옮긴 뒤에도 제출 단추가 보이면(still_on_list) 옮기지 못한 것이다
+    monkeypatch.setattr(conversion, "_visible",
+                        lambda page, text: still_on_list and bool(moved) and text == "전자파일 제출하기")
+    return filing, page, row, moved
+
+
+def test_user_submit_timeout_moves_off_the_submit_screen_before_giving_the_file_back(tmp_path, monkeypatch):
+    filing, page, row, moved = waiting(tmp_path, monkeypatch)
+    with pytest.raises(TimeoutError, match="다시 진행할 수 있습니다"):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
     assert not page.clicked
-    assert checkpoint.digest(filing) not in checkpoint.read().get("history", {})  # 누르지 않았으니 다시 진행할 수 있다
+    assert moved == [conversion.MAIN_URL]  # 제출 단추가 없는 첫 화면으로 옮긴 뒤에만 지웠다
+    assert checkpoint.digest(filing) not in checkpoint.read().get("history", {})
+
+
+@pytest.mark.parametrize("kind", ["confirm", "cert"])
+def test_user_submit_never_gives_back_while_a_confirm_or_cert_window_is_open(tmp_path, monkeypatch, kind):
+    """사용자가 확인 창·인증서 창을 누르는 중일 수 있다. 모르면 미제출로 적지 않는다."""
+    options = {"messages": ["정상 변환된 신고서를 제출합니다"]} if kind == "confirm" else {"cert": object()}
+    filing, page, row, moved = waiting(tmp_path, monkeypatch, **options)
+    with pytest.raises(checkpoint.NeedsCheck, match="제출 여부를 모릅니다"):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+    assert not moved
+    assert checkpoint.read()["history"][checkpoint.digest(filing)]["status"] == "submitting"
+
+
+@pytest.mark.parametrize("failure", ["goto_fails", "still_on_list"])
+def test_user_submit_keeps_the_record_when_the_screen_cannot_be_moved(tmp_path, monkeypatch, failure):
+    filing, page, row, moved = waiting(tmp_path, monkeypatch, **{failure: True})
+    with pytest.raises(checkpoint.NeedsCheck):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+    assert checkpoint.read()["history"][checkpoint.digest(filing)]["status"] == "submitting"
 
 
 def test_user_submit_timeout_after_list_changed_keeps_the_file_blocked(tmp_path, monkeypatch):
-    filing, page, row = bind(tmp_path, monkeypatch)
-    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
-    monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
+    filing, page, row, moved = waiting(tmp_path, monkeypatch)
     rows = iter([[row], []])  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
     monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows))
-    with pytest.raises(TimeoutError):
+    with pytest.raises(checkpoint.NeedsCheck):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+    assert not moved
     assert checkpoint.read()["history"][checkpoint.digest(filing)]["status"] == "submitting"
-    with pytest.raises(RuntimeError, match="자동 재제출하지 않습니다"):
+    with pytest.raises(checkpoint.NeedsCheck, match="확인 필요 풀기"):  # 다음 실행은 확인 필요로 알린다
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+
+
+@pytest.mark.parametrize("open_window,released", [(False, True), (True, False)])
+def test_cancel_during_wait_takes_the_normal_stop_path(tmp_path, monkeypatch, open_window, released):
+    """취소 파일을 만들면(신고 창의 취소) 강제 종료 대신 정상 종료 길로 멈춘다. 안전 조건은 시간 초과와 같다."""
+    filing, page, row, moved = waiting(tmp_path, monkeypatch, messages=["확인"] if open_window else ())
+    cancel = tmp_path / "cancel"
+    cancel.touch()
+    monkeypatch.setenv(checkpoint.CANCEL_ENV, str(cancel))
+    with pytest.raises(RuntimeError, match="취소했습니다"):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=60, poll=0)
+    history = checkpoint.read().get("history", {})
+    assert (checkpoint.digest(filing) not in history) is released
+
+
+def test_release_only_unblocks_a_stuck_submission_never_an_accepted_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(checkpoint, "locked", _null)
+    monkeypatch.setattr(conversion.runlog, "recording", lambda command: _null())
+    filing = tmp_path / "synthetic.01"
+    filing.write_bytes(b"01G101500")
+    sha = checkpoint.digest(filing)
+    checkpoint.mark_submitting({}, sha)
+    assert conversion.main(["release", str(filing)]) == 0
+    assert sha not in checkpoint.read()["history"]
+    checkpoint.mark_submitted(checkpoint.read(), sha, "123-2026-1-1")
+    assert conversion.main(["release", str(filing)]) == 1
+    assert checkpoint.read()["history"][sha]["status"] == "submitted"  # 이미 접수: 풀지 않는다
 
 
 def test_run_waits_for_the_user_by_default_and_clicks_only_with_auto_submit(tmp_path, monkeypatch, capsys):

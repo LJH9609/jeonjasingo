@@ -168,7 +168,7 @@ def main(argv: list[str]) -> int:
         print(f"ERROR {exc}")
         return 1
     from hometax.batch import taxpayer_name
-    from hometax.receipt_name import RENAME_HINT, rename_outputs
+    from hometax.receipt_name import rename_hint, rename_outputs
 
     result = {"status": "saved", "payment": str(saved)}
     try:
@@ -177,7 +177,7 @@ def main(argv: list[str]) -> int:
         owner = ""
     problems = rename_outputs(result, owner)
     if problems:  # 납부서는 받았다. 완료로 넘기지 않고 빠진 것을 남긴다(docs/handoff-renamer.md)
-        result["rename_error"] = " / ".join(problems) + " " + RENAME_HINT
+        result["rename_error"] = " / ".join(problems) + " " + rename_hint("지방소득세")
     print("RESULT " + json.dumps(result, ensure_ascii=False))
     return 0
 

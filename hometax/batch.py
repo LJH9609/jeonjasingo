@@ -30,6 +30,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import checkpoint
+
 WARNING_PREFIX = "경고 확인 필요"  # hometax.conversion.WARNING_PREFIX와 같아야 한다(테스트로 확인)
 FORMS = {"C1163": "양도소득세", "G1015": "증여세", "G1010": "상속세"}  # 01 레코드 서식코드 앞 5자리
 SCAN = "스캔(나눠서 첨부)"
@@ -190,6 +192,9 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
     submit = ["--auto-submit"] if auto_submit else []  # 기본은 사용자가 제출 단추를 직접 누른다
     total = len(items)
     for index, item in enumerate(items, 1):
+        if checkpoint.cancel_requested():  # 취소했으면 다음 건을 시작하지 않는다
+            print("STEP 취소: 남은 신고는 진행하지 않았습니다.", flush=True)
+            break
         path = Path(item.path)
         out = out_dir or path.parent
         print(f"STEP [{index}/{total}] {'위택스' if item.site == 'wetax' else '홈택스'} {item.tax} 신고: {path.name}",
@@ -202,7 +207,7 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
             elif status == "submission_unknown":
                 item.status, item.message = "unknown", "제출 결과를 확정하지 못했습니다. 위택스 신고내역을 확인하세요."
             else:
-                item.status, item.message = "failed", error or "위택스 신고를 마치지 못했습니다."
+                item.status, item.message = _failure(error, "위택스 신고를 마치지 못했습니다.")
         else:
             code, result, error = _run(["hometax.conversion", "run", item.tax, str(path), str(out), *submit])
             if code == 0 and result and result.get("receipt_no"):
@@ -220,7 +225,7 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
                 item.status, item.message = _failure(error, "홈택스 신고를 마치지 못했습니다.")
         print(f"STEP [{index}/{total}] {item.status} {item.message}".rstrip(), flush=True)
     for item in items:
-        if item.site != "wetax" or item.status != "submitted":
+        if item.site != "wetax" or item.status != "submitted" or checkpoint.cancel_requested():
             continue
         path = Path(item.path)
         print(f"STEP 위택스 납부서(가상계좌 대기 최대 {wait_minutes:g}분): {path.name}", flush=True)
@@ -250,6 +255,8 @@ def _failure(error: str, default: str) -> tuple[str, str]:
     """홈택스 경고 확인 창에서 멈춘 파일은 실패와 구별한다(사람이 경고를 보고 직접 제출할지 정한다)."""
     if error.startswith(WARNING_PREFIX):
         return "warning", error
+    if "제출 여부를 모릅니다" in error or "잠금 파일이 남음" in error:  # 제출 단계에서 멈춤: 실패가 아니라 확인 필요
+        return "unknown", error
     return "failed", error or default
 
 

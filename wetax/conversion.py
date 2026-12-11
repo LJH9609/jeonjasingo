@@ -4,6 +4,7 @@ py -m wetax.conversion open
 py -m wetax.conversion prepare <신고파일.Y13> [--resume-login]
 py -m wetax.conversion run <신고파일.Y13> [--resume-login] [--auto-submit]
 py -m wetax.conversion submit <신고파일.Y13> [--auto-submit]
+py -m wetax.conversion release <신고파일.Y13>   # 「제출 여부 확인 필요」 풀기(위택스에서 미접수를 확인한 뒤에만)
 
 prepare는 검증까지만 한다. run은 검증한 뒤 제출 목록에서 멈추고, 사용자가 Chrome에서 「제출」과 확인 창을 직접
 누르기를 기다렸다가 결과 화면을 읽는다(2026-12-11 사용자 결정). --auto-submit을 주면 예전처럼 프로그램이 누른다.
@@ -12,6 +13,7 @@ prepare는 검증까지만 한다. run은 검증한 뒤 제출 목록에서 멈�
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +22,34 @@ from pathlib import Path
 
 from . import ego
 from .filing import check_file
+
+
+CANCEL_ENV = "YANGDOSEOKSA_CANCEL_FILE"  # hometax.checkpoint.CANCEL_ENV와 같아야 한다(시험으로 확인)
+NEEDS_CHECK = "NEEDS_CHECK"
+NEEDS_CHECK_PHRASES = ("제출 여부를 모릅니다", "잠금 파일이 남음")
+
+
+def release(filing: Path, root: Path | None = None) -> str:
+    """사용자가 위택스 신고내역에서 접수되지 않은 것을 확인한 뒤 고른 경우에만 부른다. 제출 단계에서 멈춘(submitting) 기록과
+    중단된 실행이 남긴 잠금 파일을 푼다. 접수·결과 불명 기록은 풀지 않는다."""
+    import hashlib
+    state_file = (root or work_dir()) / "chrome-session.json"
+    lock = Path(str(state_file) + ".lock")
+    sha256 = hashlib.sha256(Path(filing).read_bytes()).hexdigest()
+    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+    status = state.get("history", {}).get(sha256, {}).get("status")
+    if status not in (None, "submitting"):
+        raise RuntimeError("이 파일은 접수됐거나 결과가 불명확한 기록이 있어 풀지 않습니다. 위택스 신고내역을 확인하세요.")
+    if status is None and not lock.exists():
+        raise RuntimeError("이 파일은 「제출 여부 확인 필요」 상태가 아닙니다. 풀 것이 없습니다.")
+    if status == "submitting":
+        state["history"].pop(sha256)
+        state["status"] = ""
+        temporary = state_file.with_name(state_file.name + f".{uuid.uuid4().hex}.tmp")
+        temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, state_file)
+    lock.unlink(missing_ok=True)
+    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
 
 
 def work_dir() -> Path:
@@ -41,7 +71,8 @@ def configuration(action: str, filing: Path | None = None, *, resume_login: bool
     config = {
         "action": action, "browser": browser,
         "state_file": str(base / ("chrome-session.json" if browser == "chrome" else "session.json")),
-        "cancel_file": str(base / f"cancel-{uuid.uuid4().hex}"),
+        # 신고 창이 정한 취소 파일(일괄 신고가 하위 명령에 물려줌)이 있으면 그것을 쓴다. 정상 종료 길로 멈춰 되돌림이 돈다.
+        "cancel_file": os.environ.get(CANCEL_ENV, "").strip() or str(base / f"cancel-{uuid.uuid4().hex}"),
         "space_name": "yangdoseoksa-wetax", "resume_login": resume_login, "auto_submit": auto_submit,
         "python_executable": python_executable or sys.executable,
         "repo_root": str(Path(__file__).resolve().parents[1]),
@@ -58,7 +89,7 @@ def configuration(action: str, filing: Path | None = None, *, resume_login: bool
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("open", "prepare", "run", "submit"))
+    parser.add_argument("action", choices=("open", "prepare", "run", "submit", "release"))
     parser.add_argument("filing", type=Path, nargs="?")
     parser.add_argument("--resume-login", action="store_true")
     parser.add_argument("--work-dir", type=Path)
@@ -67,6 +98,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--auto-submit", action="store_true", help="프로그램이 제출 단추를 누른다(기본은 사용자가 직접)")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
+    if args.action == "release":
+        try:
+            if args.filing is None:
+                raise ValueError("신고 파일(.Y13)을 지정하세요.")
+            print(release(args.filing, args.work_dir))
+            print("RESULT {}")
+            return 0
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"ERROR {exc}")
+            return 1
     try:
         config = configuration(args.action, args.filing, resume_login=args.resume_login,
                                root=args.work_dir, space_id=args.space_id, browser=args.browser,
@@ -87,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
             print("ERROR Ego Lite 조작권이 사용자에게 있습니다. 사용자 작업을 마친 뒤 명시적으로 이어가세요.")
             return 1
         has_error = any(line.startswith("ERROR ") for line in output.splitlines())
+        if any(line.startswith("ERROR ") and any(p in line for p in NEEDS_CHECK_PHRASES) for line in output.splitlines()):
+            print(f"{NEEDS_CHECK} 위택스", flush=True)  # 신고 창이 「확인 필요 풀기」를 묻는 표식
         if (result.returncode or not has_result) and not has_error:  # 사유가 이미 있으면 덮지 않는다
             print("ERROR 브라우저 작업을 마치지 못했습니다. 브라우저 연결과 조작권을 확인하세요.")
         return 1 if result.returncode or not has_result or any(line.startswith("ERROR ") for line in output.splitlines()) else 0

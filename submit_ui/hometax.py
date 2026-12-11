@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QUrl
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from hometax import credentials as hometax_credentials
 
-from . import vault_ui
+from . import stopping, vault_ui
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -205,6 +205,8 @@ class HometaxDialog(QDialog):
         process = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
+        self.cancel_file = stopping.new_cancel_file()
+        env.insert(stopping.CANCEL_ENV, self.cancel_file)
         process.setProcessEnvironment(env)
         process.setWorkingDirectory(str(ROOT))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -229,6 +231,13 @@ class HometaxDialog(QDialog):
         self.set_busy(False)
         self.refresh_vault_status()
         if self.cancelled:
+            try:
+                _, reason = parse_result(self.output)
+            except (ValueError, TypeError):
+                reason = ""
+            if reason:  # 「제출 대기」를 정상 종료 길로 멈췄다: 되돌렸는지(다시 진행 가능) 확인 필요인지 사유가 있다
+                self.log.appendPlainText(f"■ {reason}")
+                return
             submitted = "STEP 제출" in self.output  # 「STEP 제출 대기」도 포함: 사용자가 이미 눌렀을 수 있다
             self.log.appendPlainText("■ 취소했습니다." + (
                 " 제출 단계였으므로 접수됐을 수 있습니다. 홈택스 신고내역 조회에서 확인하세요." if submitted else ""))
@@ -239,6 +248,12 @@ class HometaxDialog(QDialog):
             result, error = None, "실행 결과를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하세요."
         if code or error or result is None:
             self.log.appendPlainText(f"✖ {self.step} 실패" + (f": {error}" if error else ""))
+            if stopping.needs_check(self.output) and self.filing() is not None:
+                answer = stopping.ask_release(self, "홈택스 신고", "홈택스",
+                                              python_command() + ["-m", "hometax.conversion", "release",
+                                                                  str(self.filing())])
+                if answer:
+                    self.log.appendPlainText(f"■ {answer}")
             number = re.search(r"접수번호: (\S+)", self.output)
             if number:
                 self.log.appendPlainText(f"■ 신고는 접수됐습니다(접수번호 {number[1]}). 접수증·납부서만 다시 받으려면 "
@@ -288,7 +303,17 @@ class HometaxDialog(QDialog):
         if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
             return
         self.cancelled = True
+        if stopping.waiting_for_user(getattr(self, "output", "")):  # 정상 종료 길로 멈춰 되돌림이 돌게 한다(바로 끝내면 파일이 막힌다)
+            Path(self.cancel_file).touch()
+            self.cancel_button.setEnabled(False)
+            self.log.appendPlainText("■ 취소 요청을 보냈습니다. 제출 단추를 누르기 전인지 확인하고 멈춥니다.")
+            QTimer.singleShot(stopping.GRACE_MS, self.force_stop)
+            return
         self.process.kill()
+
+    def force_stop(self):
+        if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.kill()
 
     def reject(self):
         if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:

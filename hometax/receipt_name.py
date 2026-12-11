@@ -127,4 +127,23 @@ def rename_outputs(saved: dict, owner: str = "") -> list[str]:
     return problems
 
 
-RENAME_HINT = "파일명변경기로 직접 바꾸고 사건 폴더 OUT\\신고에 두세요."
+# 접수증·납부서를 둘 사건 폴더의 마지막 위치(tax-case-folder 스킬 폴더 표준, 2026-12-11 확인). 세목마다 다르다.
+FINAL_FOLDERS = {
+    "양도소득세": "OUT\\신고",
+    "지방소득세": "OUT\\신고",  # 위택스 양도소득분: 국세와 같은 양도 사건 폴더
+    "증여세": "OUT\\5. 납세자 발송본",
+    "상속세": "OUT\\01. 상속세 신고서, 납부서",
+}
+
+
+def rename_hint(tax: str = "") -> str:
+    """이름을 바꾸지 못했을 때 사용자에게 줄 안내. 세목을 모르면 세목별 위치를 모두 적는다."""
+    if tax in FINAL_FOLDERS:
+        where = f"사건 폴더 {FINAL_FOLDERS[tax]}"
+        if tax == "증여세":
+            where += "(이름은 증여 단계 폴더 규칙: [수증자] YYMMDD 증여세 납부서, 접수증(증여자 증여).pdf)"
+        elif tax == "상속세":
+            where += "(같이 낸 증여세는 02. 증여세 신고서, 납부서)"
+    else:
+        where = "사건 폴더의 마지막 위치(양도 OUT\\신고, 증여 OUT\\5. 납세자 발송본, 상속 OUT\\01. 상속세 신고서, 납부서)"
+    return f"파일명변경기로 직접 바꾸고 {where}에 두세요."

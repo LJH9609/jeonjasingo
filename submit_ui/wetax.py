@@ -12,7 +12,7 @@ from hometax import credentials as hometax_credentials
 from wetax.conversion import configuration, work_dir
 from wetax.ego import command
 
-from . import vault_ui
+from . import stopping, vault_ui
 from .hometax import ROOT, HometaxDialog, parse_result, python_command
 
 
@@ -158,6 +158,12 @@ class WetaxDialog(HometaxDialog):
             self.log.appendPlainText(f"✖ 위택스 {self.step} 중단: {error or 'Ego Lite 연결·조작권을 확인하세요.'}")
             if "STEP 제출" in self.output:
                 self.summary.setText("제출을 시작한 뒤 멈췄습니다. 위택스에서 접수 여부를 확인하세요. 자동 재제출하지 않습니다.")
+            # 제출 단계에서 멈춘 파일·남은 잠금은 사용자가 위택스에서 확인했다고 고를 때만 푼다(다음 실행 때 막힌 경우)
+            if stopping.needs_check(self.output) and not self.cancelled and self.filing() is not None:
+                answer = stopping.ask_release(self, "위택스 신고", "위택스",
+                                              python_command() + ["-m", "wetax.conversion", "release", str(self.filing())])
+                if answer:
+                    self.log.appendPlainText(f"■ {answer}")
             return
         status = result.get("status")
         if status == "login_required":

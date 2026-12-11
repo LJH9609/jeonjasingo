@@ -58,6 +58,11 @@ export const USER_SUBMIT_WAIT_MS = 30 * 60 * 1000;
 // 사용자가 제출해 결과 화면(M12)으로 넘어가기를 기다린다. 프로그램은 제출 단추·확인 창을 누르지 않는다.
 // 시간이 다 되거나 취소했을 때 화면이 그대로 검증 화면(제출 단추가 보이고 확인 창이 없음)이면 누르지 않은 것으로 보고
 // 이력을 되돌린다. 그 밖에는 submitting으로 남겨 자동 재제출하지 않는다.
+// 되돌리기 전에 화면을 제출 단추가 없는 업로드 화면으로 옮기고, 옮겨진 것을 확인한 뒤에만 지운다. 옮기지 못하면 지우지 않는다
+// (2026-12-11 검토: 되돌린 직후 남은 화면에서 사용자가 제출하면 기록과 어긋난다. 모르면 미제출로 적지 않는다).
+export const NEEDS_CHECK_TEXT = "제출 단계에서 멈춰 제출 여부를 모릅니다. 위택스 신고내역에서 접수됐는지 확인하세요. " +
+  "접수되지 않은 것을 확인했으면 신고 창에서 「확인 필요 풀기」를 고르거나 py -m wetax.conversion release <신고파일>로 풀고 " +
+  "다시 진행합니다. 자동 재제출하지 않습니다.";
 export async function waitForUserSubmit(page, config, state) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const poll = config.user_submit_poll_ms ?? 1000;
@@ -72,6 +77,11 @@ export async function waitForUserSubmit(page, config, state) {
   };
   const giveBack = async () => {
     if (!(await untouched())) return false;
+    try {
+      await page.goto(UPLOAD_URL);
+      const moved = await view(page);
+      if (moved.pathname === VALIDATION_PATH || moved.submitVisible) return false;
+    } catch { return false; }
     delete state.history[config.sha256];
     state.status = "validated";
     await save(config.state_file, state);
@@ -81,13 +91,13 @@ export async function waitForUserSubmit(page, config, state) {
     try { await cancelled(config); }
     catch (error) {
       if (await giveBack()) throw new Error("취소했습니다. 제출 단추를 누르기 전이라 제출하지 않았습니다.");
-      throw error;
+      throw new Error("취소했습니다. " + NEEDS_CHECK_TEXT);
     }
     if ((await where()) === RESULT_PATH) return;
     await sleep(poll);
   }
   if (await giveBack()) throw new Error("제출을 기다리다 시간이 지났습니다. 제출 단추를 누르지 않아 제출하지 않았습니다. 다시 진행할 수 있습니다.");
-  throw new Error("제출 결과 화면을 보지 못했습니다. 위택스 신고내역에서 접수 여부를 확인하세요. 자동 재제출하지 않습니다.");
+  throw new Error("제출 결과 화면을 보지 못했습니다. " + NEEDS_CHECK_TEXT);
 }
 
 // 회계파일신고 화면을 연다. 머리글에 「로그아웃」이 남아 있어도 로그인 끊김이면 위택스가 로그인 화면을 낸다
@@ -198,6 +208,7 @@ export async function run(config, emit = message => console.log(message), driver
       emit("STEP 제출 대기(사용자가 직접 제출)");
       emit("Chrome 위택스 화면에서 신고 목록을 확인하고 「제출」과 확인 창을 직접 누르세요. 제출 결과 화면이 보이면 이어서 진행합니다.");
       await waitForUserSubmit(page, config, state);
+      emit("STEP 접수 확인(사용자 제출)");
       await fileHash(config);
     }
     await page.waitForLoadState();
@@ -219,7 +230,7 @@ export async function run(config, emit = message => console.log(message), driver
     await task.handOff();
     emit("RESULT " + JSON.stringify(out));
   } catch (error) {
-    if (error.code === "EEXIST") emit("ERROR 다른 위택스 작업이 진행 중이거나 이전 작업이 중단되었습니다. 기존 작업의 종료와 접수 여부를 확인하세요.");
+    if (error.code === "EEXIST") emit("ERROR 다른 위택스 작업이 진행 중이거나 이전 작업이 중단되었습니다(잠금 파일이 남음). " + NEEDS_CHECK_TEXT);
     else emit("ERROR " + error.message);
   } finally {
     if (lock) { await lock.close(); await fs.unlink(config.state_file + ".lock"); }

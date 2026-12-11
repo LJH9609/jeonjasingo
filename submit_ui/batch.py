@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QUrl
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from hometax.batch import ATTACH_TAXES, SCAN, classify, named_other, taxpayer_name
 from hometax.split import check_spec, parse_spec
 
+from . import stopping
 from .hometax import ROOT, parse_result, python_command
 
 MAX_BOXES = 4
@@ -553,6 +554,8 @@ class BatchDialog(QDialog):
         process = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
+        self.cancel_file = stopping.new_cancel_file()  # 하위 명령(홈택스·위택스)도 물려받는다
+        env.insert(stopping.CANCEL_ENV, self.cancel_file)
         process.setProcessEnvironment(env)
         process.setWorkingDirectory(str(ROOT))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -585,7 +588,8 @@ class BatchDialog(QDialog):
         if self.cancelled:
             if self.stage == "batch":
                 self.log.appendPlainText("■ 취소했습니다. 제출 단계였던 파일은 접수됐을 수 있습니다. "
-                                         "홈택스·위택스 신고내역에서 확인하세요. 자동 재제출하지 않습니다.")
+                                         "홈택스·위택스 신고내역에서 확인하세요. 자동 재제출하지 않습니다. 「제출 여부 확인 필요」로 "
+                                         "막힌 파일은 홈택스·위택스 신고 창에서 그 파일로 다시 진행하면 풀 수 있습니다.")
             else:
                 self.log.appendPlainText("■ 취소했습니다. 스캔 나누기 단계라 제출한 것은 없습니다.")
             return
@@ -679,6 +683,18 @@ class BatchDialog(QDialog):
         if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
             return
         self.cancelled = True
+        if getattr(self, "stage", "") == "batch" and stopping.waiting_for_user(getattr(self, "output", "")):
+            # 「제출 대기」 중이면 정상 종료 길(되돌림 포함)을 먼저 타게 하고, 끝나지 않으면 그때 트리째 끝낸다
+            Path(self.cancel_file).touch()
+            self.cancel_button.setEnabled(False)
+            self.log.appendPlainText("■ 취소 요청을 보냈습니다. 제출 단추를 누르기 전인지 확인하고 멈춥니다.")
+            QTimer.singleShot(stopping.GRACE_MS, self.force_stop)
+            return
+        self.force_stop()
+
+    def force_stop(self):
+        if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
+            return
         # 일괄 명령은 신고 단계마다 하위 프로세스를 띄운다. 부모만 끝내면 하위가 계속 제출할 수 있어 트리째 끝낸다.
         pid = self.process.processId()
         if pid:
