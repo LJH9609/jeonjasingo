@@ -4,7 +4,11 @@
 모두 깃허브 동기화 폴더의 `프로그램\\파일명변경기`), 환경변수 `YANGDOSEOKSA_RENAMER_DIR`이
 있으면 그 폴더다. 버전은 파일명변경기 코드의 `OCR_CORE_VERSION`을 읽어 그 설치본
 (`%LOCALAPPDATA%\\OCR\\renamer\\versions\\<버전>`)으로 돌린다. 파일명변경기가 공통 OCR을
-올리면 이 프로그램도 따라간다. 판별하지 못하면 이름을 그대로 두고 사유를 한 줄 출력한다.
+올리면 이 프로그램도 따라간다.
+
+넘겨받기 약속은 docs/handoff-renamer.md다. 판별하지 못했거나, 읽은 성명이 신고인과 다르거나, 서식이 접수증·납부서가
+아니거나, 이름을 바꾸지 못하면 파일 이름은 그대로 두고 무엇이 빠졌는지 알린다. 조용히 완료로 넘어가지 않는다:
+부른 쪽은 그 신고를 「접수됨·후속 확인 필요」로 표시한다(2026-12-11).
 """
 from __future__ import annotations
 
@@ -74,17 +78,53 @@ def suggested_name(pdf: Path) -> str:
     return result["name"]
 
 
-def rename_receipt(pdf: Path) -> Path:
+def check_name(name: str, owner: str = "", kind: str = "") -> None:
+    """파일명변경기가 정한 이름이 이 신고의 것인지 본다. owner는 신고 파일의 신고인 성명, kind는 「접수증」·「납부서」."""
+    if owner and not name.startswith(f"{owner}님 "):
+        raise RenameUnavailable(f"파일명변경기가 읽은 이름({name})의 성명이 신고인({owner})과 다릅니다")
+    if kind and kind not in name:
+        raise RenameUnavailable(f"파일명변경기가 이 파일을 {kind}로 읽지 않았습니다({name})")
+
+
+def rename_receipt(pdf: Path, owner: str = "", kind: str = "") -> Path:
     """같은 폴더 안에서 이름만 바꾼다. 같은 이름이 있으면 (2), (3)…을 붙인다(파일명변경기와 같음).
-    판별하지 못하면 원래 경로를 돌려주고 사유를 출력한다(신고·접수는 이미 끝났으므로 멈추지 않는다)."""
-    try:
-        name = suggested_name(pdf)
-    except RenameUnavailable as exc:
-        print(f"이름 바꾸기 못 함({pdf.name}): {exc}", flush=True)
-        return pdf
+    판별하지 못하거나 이름이 이 신고의 것이 아니거나 바꾸지 못하면 ``RenameUnavailable``(파일 이름은 그대로)."""
+    name = suggested_name(pdf)
+    check_name(name, owner, kind)
     target = pdf.with_name(name)
     index = 2
     while target.exists():
         target = pdf.with_name(f"{Path(name).stem} ({index}){Path(name).suffix}")
         index += 1
-    return pdf.rename(target)
+    try:
+        return pdf.rename(target)
+    except OSError as exc:
+        raise RenameUnavailable(f"이름을 바꾸지 못했습니다({exc})") from None
+
+
+OUTPUT_KINDS = {"receipt": "접수증", "payment": "납부서"}
+
+
+def rename_outputs(saved: dict, owner: str = "") -> list[str]:
+    """saved의 접수증(receipt)·납부서(payment, payment_2…) 경로를 파일명변경기 이름으로 바꾸고 saved를 고친다.
+    파일이 없거나 바꾸지 못한 것은 그대로 두고 사유 목록을 돌려준다(빈 목록이면 모두 바꿨다)."""
+    problems = []
+    for key in [k for k in saved if k == "receipt" or k.startswith("payment") and k != "payment_error"]:
+        kind = OUTPUT_KINDS["receipt" if key == "receipt" else "payment"]
+        path = Path(saved[key])
+        if not path.is_file():
+            problems.append(f"{kind} 파일이 없습니다({path})")
+            continue
+        try:
+            renamed = rename_receipt(path, owner, kind)
+        except RenameUnavailable as exc:
+            problems.append(f"{kind} {path.name}: {exc}")
+            continue
+        saved[key] = str(renamed)
+        print(f"{kind}: {renamed}", flush=True)
+    for problem in problems:
+        print(f"이름 바꾸기 못 함: {problem}", flush=True)
+    return problems
+
+
+RENAME_HINT = "파일명변경기로 직접 바꾸고 사건 폴더 OUT\\신고에 두세요."

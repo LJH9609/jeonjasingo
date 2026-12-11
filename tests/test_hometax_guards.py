@@ -544,3 +544,31 @@ def test_run_waits_for_the_user_by_default_and_clicks_only_with_auto_submit(tmp_
 @contextmanager
 def _null():
     yield None
+
+
+def test_run_result_carries_rename_failure_and_owner_name(tmp_path, monkeypatch, capsys):
+    """이름을 바꾸지 못하면 RESULT에 rename_error를 남긴다. 성명 대조에는 신고 파일의 신고인을 쓴다."""
+    import json
+    from hometax import receipt_name
+
+    filing = tmp_path / "synthetic.01"
+    filing.write_bytes(b"01G101500")
+    receipt = tmp_path / "123-2026-1-1.pdf"
+    receipt.write_bytes(b"%PDF")
+    owners = []
+    monkeypatch.setattr(conversion, "prepare", lambda tax, path: [])
+    monkeypatch.setattr(conversion, "wait_for_user_submit",
+                        lambda path, out: {"receipt_no": "123-2026-1-1", "receipt": str(receipt)})
+    monkeypatch.setattr(conversion, "_owner", lambda path: "가상인")
+
+    def fail(pdf, owner="", kind=""):
+        owners.append((owner, kind))
+        raise receipt_name.RenameUnavailable("파일명변경기가 판별하지 못했습니다")
+
+    monkeypatch.setattr(receipt_name, "rename_receipt", fail)
+    monkeypatch.setattr(conversion.runlog, "recording", lambda command: _null())
+    assert conversion.main(["run", "증여세", str(filing), str(tmp_path)]) == 0
+    result = json.loads(next(line for line in capsys.readouterr().out.splitlines() if line.startswith("RESULT "))[7:])
+    assert "판별하지 못했습니다" in result["rename_error"]
+    assert result["receipt"] == str(receipt)
+    assert owners == [("가상인", "접수증")]

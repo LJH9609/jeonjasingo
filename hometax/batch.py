@@ -211,6 +211,9 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
                               if k == "receipt" or k.startswith("payment") and k != "payment_error"}
                 if result.get("payment_error"):  # 접수는 됐으나 납부서를 다 받지 못했다
                     item.status, item.message = "incomplete", result["payment_error"]
+                if result.get("rename_error"):  # 접수증·납부서 이름을 바꾸지 못했다(docs/handoff-renamer.md)
+                    item.status = "incomplete"
+                    item.message = " / ".join(m for m in (item.message, result["rename_error"]) if m)
                 if item.attachments:
                     _attach(item, result["receipt_no"])
             else:
@@ -224,6 +227,8 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
         code, result, error = _run(["wetax.slip", str(path), str(out_dir or path.parent), "--wait", f"{wait_minutes:g}"])
         if code == 0 and result and result.get("status") == "saved":
             item.status, item.files = "saved", {"payment": result["payment"]}
+            if result.get("rename_error"):
+                item.status, item.message = "incomplete", result["rename_error"]
         else:
             item.message = (error or "납부서를 받지 못했습니다.") + f" 나중에 py -m wetax.slip \"{path}\" 로 다시 받으세요."
     return items

@@ -267,3 +267,20 @@ def test_submit_button_is_left_to_the_user_unless_auto_submit_is_chosen(tmp_path
     runs = [a for a in calls if a[0] in ("wetax.conversion", "hometax.conversion")]
     assert len(runs) == 2
     assert all(("--auto-submit" in a) == bool(flag) for a in runs)
+
+
+def test_rename_failure_marks_the_filing_incomplete_instead_of_done(tmp_path, monkeypatch):
+    """접수증·납부서 이름을 바꾸지 못하면 「접수됨·후속 확인 필요」로 남긴다(docs/handoff-renamer.md)."""
+    made = files(tmp_path)
+
+    def fake(args):
+        if args[0] == "wetax.conversion":
+            return 0, {"status": "submitted"}, ""
+        if args[0] == "hometax.conversion":
+            return 0, {"receipt_no": "000", "receipt": "000.pdf", "rename_error": "접수증 000.pdf: 판별 실패"}, ""
+        return 0, {"status": "saved", "payment": "slip.pdf", "rename_error": "납부서 slip.pdf: 판별 실패"}, ""
+
+    monkeypatch.setattr(batch, "_run", fake)
+    items = batch.run([made["transfer.01"], made["local.Y13"]])
+    assert [i.status for i in items] == ["incomplete", "incomplete"]
+    assert all("판별 실패" in i.message for i in items)

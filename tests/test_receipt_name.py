@@ -78,7 +78,7 @@ def test_probe_failure_has_reason(monkeypatch, tmp_path, stdout, returncode, std
         rn.suggested_name(tmp_path / "a.pdf")
 
 
-def test_rename_failure_keeps_file_and_prints_reason(monkeypatch, tmp_path, capsys):
+def test_rename_failure_keeps_file_and_raises_instead_of_passing_silently(monkeypatch, tmp_path):
     pdf = tmp_path / "접수증.pdf"
     pdf.write_bytes(b"%PDF")
 
@@ -86,9 +86,46 @@ def test_rename_failure_keeps_file_and_prints_reason(monkeypatch, tmp_path, caps
         raise rn.RenameUnavailable("파일명변경기 공통 OCR 0.2.0 설치본이 없습니다(x)")
 
     monkeypatch.setattr(rn, "suggested_name", fail)
-    assert rn.rename_receipt(pdf) == pdf
+    with pytest.raises(rn.RenameUnavailable, match="설치본이 없습니다"):
+        rn.rename_receipt(pdf)
     assert pdf.exists()
-    assert capsys.readouterr().out == "이름 바꾸기 못 함(접수증.pdf): 파일명변경기 공통 OCR 0.2.0 설치본이 없습니다(x)\n"
+
+
+@pytest.mark.parametrize("suggested,owner,kind,message", [
+    ("김가상님 양도소득세 신고접수증.pdf", "이가상", "접수증", "신고인"),       # OCR이 다른 사람 성명을 읽음
+    ("이가상님 양도소득세 신고접수증.pdf", "이가상", "납부서", "납부서로 읽지"),  # 납부서 자리에 접수증
+])
+def test_name_that_is_not_this_filing_is_refused(monkeypatch, tmp_path, suggested, owner, kind, message):
+    pdf = tmp_path / "123-2026-1-1.pdf"
+    pdf.write_bytes(b"%PDF")
+    monkeypatch.setattr(rn, "suggested_name", lambda _: suggested)
+    with pytest.raises(rn.RenameUnavailable, match=message):
+        rn.rename_receipt(pdf, owner, kind)
+    assert pdf.exists()
+
+
+def test_rename_outputs_reports_every_missing_piece_and_renames_the_rest(monkeypatch, tmp_path, capsys):
+    """약속(docs/handoff-renamer.md): 바꾼 것은 바꾸고, 빠진 것은 하나씩 사유와 함께 알린다."""
+    receipt = tmp_path / "123-2026-1-1.pdf"
+    slip = tmp_path / "123-2026-1-1_납부서.pdf"
+    receipt.write_bytes(b"%PDF")
+    slip.write_bytes(b"%PDF")
+    names = {receipt.name: "이가상님 양도소득세 신고접수증.pdf"}
+
+    def suggest(pdf):
+        if pdf.name not in names:
+            raise rn.RenameUnavailable("파일명변경기가 판별하지 못했습니다(자동 인식 실패: 성명)")
+        return names[pdf.name]
+
+    monkeypatch.setattr(rn, "suggested_name", suggest)
+    saved = {"receipt_no": "123-2026-1-1", "receipt": str(receipt), "payment": str(slip),
+             "payment_2": str(tmp_path / "없는 납부서.pdf")}
+    problems = rn.rename_outputs(saved, "이가상")
+    assert saved["receipt"] == str(tmp_path / "이가상님 양도소득세 신고접수증.pdf")
+    assert saved["payment"] == str(slip)  # 바꾸지 못한 것은 이름 그대로
+    assert len(problems) == 2
+    assert "자동 인식 실패" in problems[0] and "없습니다" in problems[1]
+    assert capsys.readouterr().out.count("이름 바꾸기 못 함") == 2
 
 
 def test_rename_adds_number_when_name_exists(monkeypatch, tmp_path):

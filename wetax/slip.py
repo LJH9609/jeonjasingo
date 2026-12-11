@@ -121,7 +121,6 @@ def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float
     """가상계좌가 찍힌 납부서를 받아 이름을 바꾼다. wait_minutes 안에 찍히지 않으면 NotReady."""
     from playwright.sync_api import sync_playwright
 
-    from hometax.receipt_name import rename_receipt
     source = check_file(filing)
     row = submitted_row(source.sha256)
     deadline = time.monotonic() + wait_minutes * 60
@@ -145,7 +144,7 @@ def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float
         target = out_dir / f"위택스_{source.sha256[:12]}_납부서 ({suffix}).pdf"
         suffix += 1
     target.write_bytes(pdf)
-    return rename_receipt(target)
+    return target
 
 
 def main(argv: list[str]) -> int:
@@ -168,8 +167,18 @@ def main(argv: list[str]) -> int:
     except Exception as exc:
         print(f"ERROR {exc}")
         return 1
-    print(f"납부서: {saved}")
-    print("RESULT " + json.dumps({"status": "saved", "payment": str(saved)}, ensure_ascii=False))
+    from hometax.batch import taxpayer_name
+    from hometax.receipt_name import RENAME_HINT, rename_outputs
+
+    result = {"status": "saved", "payment": str(saved)}
+    try:
+        owner = taxpayer_name(filing)
+    except (OSError, ValueError):
+        owner = ""
+    problems = rename_outputs(result, owner)
+    if problems:  # 납부서는 받았다. 완료로 넘기지 않고 빠진 것을 남긴다(docs/handoff-renamer.md)
+        result["rename_error"] = " / ".join(problems) + " " + RENAME_HINT
+    print("RESULT " + json.dumps(result, ensure_ascii=False))
     return 0
 
 

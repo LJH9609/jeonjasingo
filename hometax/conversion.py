@@ -31,7 +31,7 @@ from . import checkpoint, credentials, login as login_module, popups, runlog
 from .amounts import file_amounts, installment
 from .browser import hometax_page
 from .login import login
-from .receipt_name import rename_receipt
+from .receipt_name import RENAME_HINT, rename_outputs
 
 MENU_URL = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
             "&tmIdx=04&tm2lIdx=0405000000&tm3lIdx={code}")
@@ -761,7 +761,17 @@ def main(argv: list[str]) -> int:
         return _main(argv, log)
 
 
+def _owner(filing: Path) -> str:
+    """접수증·납부서 이름의 성명과 견줄 신고인 성명. 읽지 못하는 세목(상속세)은 빈 문자열(성명은 보지 않는다)."""
+    from .batch import taxpayer_name
+    try:
+        return taxpayer_name(filing)
+    except (OSError, ValueError):
+        return ""
+
+
 def _main(argv: list[str], log: Path | None) -> int:
+    filing = None
     try:
         if len(argv) == 2 and argv[0] == "login":  # 로그인하고 그 세목의 파일변환신고 화면까지 연다
             tax = tax_name(argv[1])
@@ -792,13 +802,12 @@ def _main(argv: list[str], log: Path | None) -> int:
             saved = fetch_receipts(argv[1], Path(argv[2]), tax_name(argv[3]) if len(argv) == 4 else "증여세")
             argv = ["saved"]
         elif len(argv) == 3 and argv[0] == "submit":
-            saved = submit(Path(argv[1]), Path(argv[2]))
+            filing = Path(argv[1])
+            saved = submit(filing, Path(argv[2]))
         if argv[:1] in (["saved"], ["submit"]):
-            for key in [k for k in saved if k == "receipt" or k.startswith("payment") and k != "payment_error"]:
-                if Path(saved[key]).is_file():
-                    renamed = rename_receipt(Path(saved[key]))
-                    saved[key] = str(renamed)
-                    print(f"{'접수증' if key == 'receipt' else '납부서'}: {renamed}")
+            problems = rename_outputs(saved, _owner(filing) if filing is not None else "")
+            if problems:  # 접수는 끝났다. 완료로 넘기지 않고 빠진 것을 결과에 남긴다(docs/handoff-renamer.md)
+                saved["rename_error"] = " / ".join(problems) + " " + RENAME_HINT
             if "payment_error" in saved:
                 print(saved["payment_error"])
             print("RESULT " + json.dumps(saved, ensure_ascii=False))

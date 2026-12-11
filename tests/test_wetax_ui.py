@@ -35,7 +35,7 @@ def test_ui_separates_login_validation_and_automatic_submission(window, monkeypa
     assert calls == ["open", "prepare", "run"]
     assert ".Y13" in window.path.placeholderText()
     assert "위택스" in window.windowTitle()
-    assert "실제 제출" in window.summary.text()
+    assert "직접 누르세요" in window.summary.text()  # 2026-12-11: 「제출」은 사용자가 누른다
     assert window.out_dir.isHidden()
 
 

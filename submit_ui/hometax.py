@@ -247,13 +247,18 @@ class HometaxDialog(QDialog):
         if not isinstance(result, dict) or not result.get("receipt_no") or not result.get("receipt"):
             self.log.appendPlainText("✖ 접수번호·접수증 경로를 확인하지 못했습니다. 홈택스 신고내역에서 확인하세요.")
             return
-        self.log.appendPlainText(f"✔ {self.step} 완료")
+        if result.get("rename_error"):  # 접수는 됐으나 이름 바꾸기가 빠졌다. 완료로 표시하지 않는다
+            self.log.appendPlainText(f"■ {self.step}: 접수됨·후속 확인 필요 — {result['rename_error']}")
+        else:
+            self.log.appendPlainText(f"✔ {self.step} 완료")
         receipt = Path(result["receipt"])
         lines = [f"접수 완료 · 접수번호 {result['receipt_no']}", f"접수증: {receipt}"]
         if "payment" in result:
             lines.append(f"납부서: {result['payment']}")
         if "payment_error" in result:
             lines.append(f"※ {result['payment_error']} 홈택스 신고내역 조회에서 직접 받으세요.")
+        if "rename_error" in result:
+            lines.append(f"※ 이름을 바꾸지 못했습니다: {result['rename_error']}")
         self.summary.setText("\n".join(lines))
         if receipt.is_file():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(receipt.parent)))

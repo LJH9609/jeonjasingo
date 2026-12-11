@@ -12,7 +12,7 @@
 ├── hometax/                        → 홈택스 브라우저 조작·스캔 나누기(시스템 Python + Playwright·pymupdf). hometax/AGENTS.md
 ├── wetax/                          → 위택스 브라우저 조작(Python + Node). Ego Lite 검증·Chrome 제출
 ├── tests/                          → 가상 자료 검사(pytest, node --test)
-└── docs/                           → 결정 0011·0016, 제출 검증표
+└── docs/                           → 결정 0011·0016, 제출 검증표, 파일명변경기 넘겨받기 약속(handoff-renamer.md)
 ```
 
 ## 반드시 지킬 사항
@@ -22,6 +22,7 @@
 - 로그인 정보의 원본은 공통 로그인 금고(`JHLoginVault`, `%LOCALAPPDATA%\JHLoginVault\`)이며, 재제출 방지 이력 위치(`%LOCALAPPDATA%\yangdoseoksa\`)만 고정한다. 과도기에는 기존 `hometax_credentials.json`·`wetax_credentials.json`(DPAPI 엔트로피 `yangdoseoksa-wetax` 등)을 이중 읽기로 지원하며, 옛 저장 파일은 금고 값으로 실제 로그인에 성공한 뒤 사용자 확인을 받아 정리하고 자동 삭제하지 않는다.
 - 양도석사가 쓰는 실행 인수 `main.py hometax|wetax|batch [--tax 세목] [파일...]`을 바꾸면 양도석사 `yangdoseoksa/submit_launcher.py`도 함께 바꾼다(`tests/test_main_window.py`).
 - 실제 고객 신고 파일·접수증·납부서를 Git에 넣지 않는다.
+- 신고 파일을 읽는 바이트 자리, 저장 폴더, 접수증·납부서 이름, 실패 때의 행동은 [넘겨받기 약속](docs/handoff-renamer.md)을 따른다. 「제출」 단추는 기본으로 사용자가 누른다(`--auto-submit`은 명시적 선택).
 - 세부 규칙은 `hometax/AGENTS.md`(홈택스 화면 알림·대기·요소 ID·실행 기록)를 따른다.
 
 ## 검증
