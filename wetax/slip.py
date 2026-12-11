@@ -125,7 +125,9 @@ def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float
     row = submitted_row(source.sha256)
     deadline = time.monotonic() + wait_minutes * 60
     with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
+        from hometax.browser import connect_chrome
+
+        browser = connect_chrome(playwright, PORT, "https://www.wetax.go.kr/login.do", "위택스")
         pages = browser.contexts[0].pages if browser.contexts else []
         page = next((p for p in pages if p.url.startswith("https://www.wetax.go.kr/")), None)
         if page is None:

@@ -442,7 +442,9 @@ def main(argv: list[str]) -> int:
             from playwright.sync_api import sync_playwright
 
             with sync_playwright() as playwright:
-                browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
+                from hometax.browser import connect_chrome
+
+                browser = connect_chrome(playwright, PORT, "https://www.wetax.go.kr/login.do", "위택스")
                 pages = [page for page in browser.contexts[0].pages if page.url.startswith("https://www.wetax.go.kr/")]
                 if not pages:
                     raise RuntimeError("위택스 전용 Chrome 창을 먼저 여세요.")

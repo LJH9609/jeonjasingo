@@ -63,7 +63,7 @@ def test_missing_wetax_tab_gives_a_reason(tmp_path, monkeypatch):
 
     @contextmanager
     def fake_playwright():
-        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url: Browser()))
+        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url, timeout=None: Browser()))
 
     monkeypatch.setattr(slip, "check_file", lambda filing: SimpleNamespace(sha256="hash"))
     monkeypatch.setattr(slip, "submitted_row", lambda sha256: {})
