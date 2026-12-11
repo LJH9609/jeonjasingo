@@ -15,3 +15,6 @@ Thumbs.db
 *.Y13
 *.y13
 *.pdf
+# 예외: 양도석사가 만든 가상 사건 신고 파일 견본(시험 자료, 가상 인적사항만)
+!tests/fixtures/yangdoseoksa/*.01
+!tests/fixtures/yangdoseoksa/*.Y13

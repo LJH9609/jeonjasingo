@@ -1,0 +1,3 @@
+# 신고 파일 견본은 바이트 그대로 둔다(CRLF 줄끝·CP949). 줄끝을 바꾸면 고정 자리 시험이 깨진다.
+tests/fixtures/yangdoseoksa/*.01 binary
+tests/fixtures/yangdoseoksa/*.Y13 binary
