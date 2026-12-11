@@ -246,3 +246,24 @@ def test_attachments_are_submitted_after_the_receipt_and_problems_are_flagged(tm
     assert item.status == "incomplete"
     assert "1장만" in item.message and "부속서류 조회 시간 초과" in item.message
     assert "payment_error" not in item.files
+
+
+@pytest.mark.parametrize("flag", [[], ["--auto-submit"]])
+def test_submit_button_is_left_to_the_user_unless_auto_submit_is_chosen(tmp_path, monkeypatch, flag):
+    """기본은 두 사이트 모두 사용자가 제출 단추를 누른다(2026-12-11). --auto-submit일 때만 하위 명령에 넘긴다."""
+    made = files(tmp_path)
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        if args[0] == "wetax.conversion":
+            return 0, {"status": "submitted"}, ""
+        if args[0] == "hometax.conversion":
+            return 0, {"receipt_no": "000", "receipt": "r.pdf"}, ""
+        return 0, {"status": "saved", "payment": "slip.pdf"}, ""
+
+    monkeypatch.setattr(batch, "_run", fake)
+    batch.main([str(made["transfer.01"]), str(made["local.Y13"]), *flag])
+    runs = [a for a in calls if a[0] in ("wetax.conversion", "hometax.conversion")]
+    assert len(runs) == 2
+    assert all(("--auto-submit" in a) == bool(flag) for a in runs)

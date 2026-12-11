@@ -1,6 +1,6 @@
 """홈택스·위택스 신고 파일 여러 개를 한 번에 신고하고 접수증·납부서를 받는다.
 
-py -m hometax.batch <신고파일...> [--attach <신고파일.01> <첨부서류.pdf>]... [--out 저장폴더] [--wait 분]
+py -m hometax.batch <신고파일...> [--attach <신고파일.01> <첨부서류.pdf>]... [--out 저장폴더] [--wait 분] [--auto-submit]
 py -m hometax.batch --check <신고파일...> [--attach ...]   # 검증만: 로그인·올리기·검증·미제출 목록까지, 제출하지 않음
 
 첨부서류 PDF는 --attach로 낼 신고 파일과 짝지어 준다. 일괄 신고 창은 같은 칸의 신고 파일과 짝짓는다(2026-10-31
@@ -8,6 +8,10 @@ py -m hometax.batch --check <신고파일...> [--attach ...]   # 검증만: 로�
 이번 일괄 신고의 양도소득세·증여세 신고가 아니거나, 이름에 「첨부서류」가 없거나(나누기 전 스캔), 이름에 다른 사람의
 성명이 보이면 아무것도 제출하기 전에 멈춘다. 스캔은 일괄 신고 창이 `hometax.split`으로 나누는 안을 보여 주고
 승인받아 나눈 뒤 첨부서류만 이 명령에 넘긴다.
+
+제출 단추(2026-12-11 사용자 결정): 위택스·홈택스 모두 검증한 뒤 제출 목록에서 멈추고, 사용자가 Chrome에서 「제출」을
+직접 누르기를 기다린다. 접수되면 접수증·납부서 받기와 이름 바꾸기는 다시 자동이다. --auto-submit을 주면 예전처럼
+프로그램이 누른다.
 
 순서(2026-10-23 사용자 지시): 위택스 Y13을 먼저 제출한다 → 위택스 납부서의 가상계좌가 찍히는 동안(부과처리
 5~10분) 홈택스 .01을 신고하고 접수증·납부서를 받는다 → 위택스 납부서를 받는다. 지방소득세는 신고서 없이
@@ -180,8 +184,10 @@ def _run(args: list[str]) -> tuple[int, dict | None, str]:
     return process.wait(), result, error
 
 
-def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20, pairs=()) -> list[Item]:
+def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20, pairs=(),
+        auto_submit: bool = False) -> list[Item]:
     items = plan(paths, pairs)
+    submit = ["--auto-submit"] if auto_submit else []  # 기본은 사용자가 제출 단추를 직접 누른다
     total = len(items)
     for index, item in enumerate(items, 1):
         path = Path(item.path)
@@ -189,7 +195,7 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
         print(f"STEP [{index}/{total}] {'위택스' if item.site == 'wetax' else '홈택스'} {item.tax} 신고: {path.name}",
               flush=True)
         if item.site == "wetax":
-            code, result, error = _run(["wetax.conversion", "run", str(path), "--browser", "chrome"])
+            code, result, error = _run(["wetax.conversion", "run", str(path), "--browser", "chrome", *submit])
             status = (result or {}).get("status")
             if status == "submitted":
                 item.status = "submitted"
@@ -198,7 +204,7 @@ def run(paths: list[Path], out_dir: Path | None = None, wait_minutes: float = 20
             else:
                 item.status, item.message = "failed", error or "위택스 신고를 마치지 못했습니다."
         else:
-            code, result, error = _run(["hometax.conversion", "run", item.tax, str(path), str(out)])
+            code, result, error = _run(["hometax.conversion", "run", item.tax, str(path), str(out), *submit])
             if code == 0 and result and result.get("receipt_no"):
                 item.status = "saved"
                 item.files = {k: v for k, v in result.items()
@@ -275,7 +281,7 @@ def check(paths: list[Path], pairs=()) -> list[Item]:
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    out_dir, wait, check_only = None, 20.0, False
+    out_dir, wait, check_only, auto_submit = None, 20.0, False, False
     paths: list[Path] = []
     pairs: list[tuple[Path, Path]] = []
     rest = list(argv)
@@ -290,6 +296,8 @@ def main(argv: list[str]) -> int:
             wait = float(rest.pop(0))
         elif arg == "--check":
             check_only = True
+        elif arg == "--auto-submit":
+            auto_submit = True
         elif arg == "--attach":
             pairs.append((Path(rest.pop(0)), Path(rest.pop(0))))
         else:
@@ -298,7 +306,7 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     try:
-        items = check(paths, pairs) if check_only else run(paths, out_dir, wait, pairs)
+        items = check(paths, pairs) if check_only else run(paths, out_dir, wait, pairs, auto_submit)
     except (OSError, ValueError) as exc:
         print(f"ERROR {exc}")
         return 1

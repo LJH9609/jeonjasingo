@@ -28,7 +28,7 @@ class WetaxDialog(HometaxDialog):
             if widget:
                 widget.hide()
         self.summary.setText("「검증만」은 Ego Lite에서 제출 전까지 확인합니다. "
-                             "「신고 진행」은 Chrome에서 로그인 상태 확인·검증 후 실제 제출합니다. "
+                             "「신고 진행」은 Chrome에서 로그인 상태 확인·검증 뒤 제출 목록에서 멈춥니다. 「제출」은 Chrome 화면에서 직접 누르세요. "
                              "결과 화면을 열어 두며 접수증·납부서는 화면에서 받으세요.")
         controls = QHBoxLayout()
         self.login_button = QPushButton("Chrome 위택스 로그인 창")

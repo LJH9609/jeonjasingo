@@ -1,4 +1,5 @@
-"""홈택스 신고 창(양도소득세·증여세·상속세): 「신고 진행」 한 번으로 로그인·검증·제출·접수증·파일명 변경까지(결정 0011).
+"""홈택스 신고 창(양도소득세·증여세·상속세): 「신고 진행」 한 번으로 로그인·검증·(사용자가 직접 제출)·접수증·파일명 변경까지
+(결정 0011, 2026-12-11 「제출」은 사용자가 Chrome에서 직접 누른다).
 
 브라우저 조작은 `hometax` 패키지가 맡고, 이 창은 그 명령을 별도 프로세스로 돌려 결과만 읽는다.
 Playwright·pywin32가 앱 전용 가상환경에 없어 시스템 Python(`py`)으로 실행한다.
@@ -114,7 +115,8 @@ class HometaxDialog(QDialog):
         layout.addLayout(vault_row)
 
         self.summary = QLabel("신고 파일을 고르고 「신고 진행」을 누르세요. 로그인부터 접수증·납부서 저장과 "
-                              "파일명 변경까지 확인 없이 한 번에 진행합니다. 접수증·납부서는 위 저장 폴더에 둡니다.")
+                              "파일명 변경까지 진행합니다. 검증 뒤 제출 목록에서 멈추면 Chrome 화면에서 「전자파일 제출하기」를 "
+                              "직접 누르세요. 접수되면 이어서 접수증·납부서를 위 저장 폴더에 둡니다.")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
 
@@ -227,9 +229,9 @@ class HometaxDialog(QDialog):
         self.set_busy(False)
         self.refresh_vault_status()
         if self.cancelled:
-            submitted = "STEP 제출" in self.output
+            submitted = "STEP 제출" in self.output  # 「STEP 제출 대기」도 포함: 사용자가 이미 눌렀을 수 있다
             self.log.appendPlainText("■ 취소했습니다." + (
-                " 제출 버튼을 누른 뒤라 접수됐을 수 있습니다. 홈택스 신고내역 조회에서 확인하세요." if submitted else ""))
+                " 제출 단계였으므로 접수됐을 수 있습니다. 홈택스 신고내역 조회에서 확인하세요." if submitted else ""))
             return
         try:
             result, error = parse_result(self.output)
@@ -264,7 +266,7 @@ class HometaxDialog(QDialog):
             self.log.appendPlainText("✖ 신고 실행 도구를 시작하지 못했습니다. Python 실행 환경을 확인하세요.")
 
     def start(self):
-        """로그인 → 업로드·검증 → 제출 → 접수증(·납부서) → 파일명 변경을 한 프로세스로 끝까지 한다."""
+        """로그인 → 업로드·검증 → 제출 목록에서 사용자가 직접 제출하기를 기다림 → 접수증(·납부서) → 파일명 변경."""
         filing = self.filing()
         if filing is None:
             QMessageBox.information(self, "홈택스 신고", "신고 파일을 선택하세요.")

@@ -53,6 +53,43 @@ async function dismissKeyboardNotice(page, config) {
   if (selector) { await cancelled(config); await page.click(selector); }
 }
 
+export const USER_SUBMIT_WAIT_MS = 30 * 60 * 1000;
+
+// 사용자가 제출해 결과 화면(M12)으로 넘어가기를 기다린다. 프로그램은 제출 단추·확인 창을 누르지 않는다.
+// 시간이 다 되거나 취소했을 때 화면이 그대로 검증 화면(제출 단추가 보이고 확인 창이 없음)이면 누르지 않은 것으로 보고
+// 이력을 되돌린다. 그 밖에는 submitting으로 남겨 자동 재제출하지 않는다.
+export async function waitForUserSubmit(page, config, state) {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const poll = config.user_submit_poll_ms ?? 1000;
+  const deadline = Date.now() + (config.user_submit_wait_ms ?? USER_SUBMIT_WAIT_MS);
+  const where = async () => page.evaluate(() => location.pathname);
+  const untouched = async () => {
+    try {
+      const current = await view(page);
+      const info = await page.info?.();
+      return current.pathname === VALIDATION_PATH && current.submitVisible && !info?.dialog;
+    } catch { return false; }
+  };
+  const giveBack = async () => {
+    if (!(await untouched())) return false;
+    delete state.history[config.sha256];
+    state.status = "validated";
+    await save(config.state_file, state);
+    return true;
+  };
+  while (Date.now() < deadline) {
+    try { await cancelled(config); }
+    catch (error) {
+      if (await giveBack()) throw new Error("취소했습니다. 제출 단추를 누르기 전이라 제출하지 않았습니다.");
+      throw error;
+    }
+    if ((await where()) === RESULT_PATH) return;
+    await sleep(poll);
+  }
+  if (await giveBack()) throw new Error("제출을 기다리다 시간이 지났습니다. 제출 단추를 누르지 않아 제출하지 않았습니다. 다시 진행할 수 있습니다.");
+  throw new Error("제출 결과 화면을 보지 못했습니다. 위택스 신고내역에서 접수 여부를 확인하세요. 자동 재제출하지 않습니다.");
+}
+
 // 회계파일신고 화면을 연다. 머리글에 「로그아웃」이 남아 있어도 로그인 끊김이면 위택스가 로그인 화면을 낸다
 // (2026-11-05 홈택스 실측과 같은 구조). 「다음」(서식검증)을 누르기 전이므로 자동 로그인을 한 번 하고 다시 연다.
 // 자동 로그인이 없는 Ego Lite는 처음부터 로그인이 안 된 경우처럼 "login_required"를 돌려 사람에게 넘긴다.
@@ -146,15 +183,23 @@ export async function run(config, emit = message => console.log(message), driver
     state.status = "submitting";
     state.history[config.sha256] = {status: "submitting", at: new Date().toISOString()};
     await save(config.state_file, state);
-    emit("STEP 제출");
-    const receipt = await page.click("#btnSend");
-    const info = await page.info();
-    const dialog = receipt?.dialog ?? info.dialog;
-    if (!dialog || dialog.message !== "제출하시겠습니까?") throw new Error("제출 확인창을 확인하지 못했습니다. 화면에서 접수 여부를 확인하세요.");
-    await cancelled(config);
-    await fileHash(config);
-    await page.acceptDialog();
-    await page.waitForURL("**" + RESULT_PATH, { timeout: 60000 });
+    if (config.auto_submit) {  // 명시적으로 고를 때만 프로그램이 「제출」과 확인 창을 누른다
+      emit("STEP 제출");
+      const receipt = await page.click("#btnSend");
+      const info = await page.info();
+      const dialog = receipt?.dialog ?? info.dialog;
+      if (!dialog || dialog.message !== "제출하시겠습니까?") throw new Error("제출 확인창을 확인하지 못했습니다. 화면에서 접수 여부를 확인하세요.");
+      await cancelled(config);
+      await fileHash(config);
+      await page.acceptDialog();
+      await page.waitForURL("**" + RESULT_PATH, { timeout: 60000 });
+    } else {
+      // 기본(2026-12-11 사용자 결정): 제출 목록에서 멈추고 사용자가 Chrome에서 「제출」과 확인 창을 직접 누르기를 기다린다.
+      emit("STEP 제출 대기(사용자가 직접 제출)");
+      emit("Chrome 위택스 화면에서 신고 목록을 확인하고 「제출」과 확인 창을 직접 누르세요. 제출 결과 화면이 보이면 이어서 진행합니다.");
+      await waitForUserSubmit(page, config, state);
+      await fileHash(config);
+    }
     await page.waitForLoadState();
     // 결과 표는 뒤늦게 그려진다(2026-10-23 실측). 완료·실패 문구가 보일 때까지 기다리되, 못 보면 불명으로 남긴다.
     try {

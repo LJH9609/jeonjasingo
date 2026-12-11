@@ -487,3 +487,60 @@ def test_missing_installment_slip_is_reported_not_saved_quietly(tmp_path, monkey
     assert "payment" in saved and "payment_2" not in saved
     assert "2장" in saved["payment_error"] and "1장" in saved["payment_error"]
     assert "payment_error" not in conversion._save_receipts(object(), "000-0000-0-000000", tmp_path, True)
+
+
+# ---- 기본(사용자 제출): 프로그램은 「전자파일 제출하기」·확인 창을 누르지 않는다(2026-12-11 사용자 결정) ----
+
+def test_user_submit_waits_without_clicking_and_saves_receipts_after_acceptance(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+    seen = iter([False, False, True])  # 두 번 본 뒤 사용자가 제출해 「접수 되었습니다」가 보인다
+    monkeypatch.setattr(conversion, "_visible", lambda page, text: next(seen) if text == "접수 되었습니다" else False)
+    monkeypatch.setattr(conversion.time, "sleep", lambda seconds: None)
+    saved = {}
+    monkeypatch.setattr(conversion, "_save_receipts",
+                        lambda page, number, out_dir, payment, expected=None: saved.setdefault("r", {"receipt_no": number}))
+    result = conversion.wait_for_user_submit(filing, tmp_path, timeout=60, poll=0)
+    assert result == {"receipt_no": "123-2026-1-1234567890"}
+    assert "전자파일 제출하기" not in page.clicked  # 사용자가 눌렀다. 프로그램은 접수 창 「닫기」만 누른다
+    assert page.clicked == ["닫기"]
+    entry = checkpoint.read()["history"][checkpoint.digest(filing)]
+    assert entry == {"status": "submitted", "receipt_no": "123-2026-1-1234567890"}
+
+
+def test_user_submit_timeout_with_list_still_unsubmitted_gives_the_file_back(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
+    with pytest.raises(TimeoutError, match="자동 재제출하지 않습니다"):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+    assert not page.clicked
+    assert checkpoint.digest(filing) not in checkpoint.read().get("history", {})  # 누르지 않았으니 다시 진행할 수 있다
+
+
+def test_user_submit_timeout_after_list_changed_keeps_the_file_blocked(tmp_path, monkeypatch):
+    filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
+    rows = iter([[row], []])  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows))
+    with pytest.raises(TimeoutError):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+    assert checkpoint.read()["history"][checkpoint.digest(filing)]["status"] == "submitting"
+    with pytest.raises(RuntimeError, match="자동 재제출하지 않습니다"):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
+
+
+def test_run_waits_for_the_user_by_default_and_clicks_only_with_auto_submit(tmp_path, monkeypatch, capsys):
+    filing = tmp_path / "synthetic.01"
+    filing.write_bytes(b"01G101500")
+    calls = []
+    monkeypatch.setattr(conversion, "prepare", lambda tax, path: [])
+    monkeypatch.setattr(conversion, "wait_for_user_submit", lambda path, out: calls.append("user") or {})
+    monkeypatch.setattr(conversion, "submit", lambda path, out: calls.append("auto") or {})
+    monkeypatch.setattr(conversion.runlog, "recording", lambda command: _null())
+    assert conversion.main(["run", "증여세", str(filing), str(tmp_path)]) == 0
+    assert conversion.main(["run", "증여세", str(filing), str(tmp_path), "--auto-submit"]) == 0
+    assert calls == ["user", "auto"]
+
+
+@contextmanager
+def _null():
+    yield None
