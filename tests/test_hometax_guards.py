@@ -493,6 +493,7 @@ def test_missing_installment_slip_is_reported_not_saved_quietly(tmp_path, monkey
 
 def test_user_submit_waits_without_clicking_and_saves_receipts_after_acceptance(tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
     seen = iter([False, False, True])  # 두 번 본 뒤 사용자가 제출해 「접수 되었습니다」가 보인다
     monkeypatch.setattr(conversion, "_visible", lambda page, text: next(seen) if text == "접수 되었습니다" else False)
     monkeypatch.setattr(conversion.time, "sleep", lambda seconds: None)
@@ -509,6 +510,7 @@ def test_user_submit_waits_without_clicking_and_saves_receipts_after_acceptance(
 
 def test_user_submit_timeout_with_list_still_unsubmitted_gives_the_file_back(tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
     monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
     with pytest.raises(TimeoutError, match="자동 재제출하지 않습니다"):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
@@ -518,6 +520,7 @@ def test_user_submit_timeout_with_list_still_unsubmitted_gives_the_file_back(tmp
 
 def test_user_submit_timeout_after_list_changed_keeps_the_file_blocked(tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
     monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
     rows = iter([[row], []])  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
     monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows))
