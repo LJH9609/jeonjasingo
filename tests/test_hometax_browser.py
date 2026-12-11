@@ -42,7 +42,8 @@ class FakePlaywright:
 def tabs(monkeypatch):
     """탭 목록·열기·닫기·응답을 흉내 낸다. responsive에 든 주소만 응답한다."""
     state = {
-        "targets": [{"id": "old", "type": "page", "webSocketDebuggerUrl": "ws://x/old"}],
+        "targets": [{"id": "old", "type": "page", "title": "", "url": browser.MAIN_URL,
+                     "webSocketDebuggerUrl": "ws://x/old"}],
         "responsive": set(),
         "opened": [],
         "closed": [],
@@ -77,8 +78,44 @@ def test_응답_없는_탭은_새_탭으로_바꾸고_다시_붙는다(tabs):
     assert tabs["closed"] == ["old"]
 
 
+def test_확인_창이_떠_있거나_늦은_화면_탭은_닫지_않고_안내_오류로_끝난다(tabs):
+    # 제목이 있는 탭은 브라우저 확인 창(「제출하시겠습니까?」)이 떠 있거나 PC가 바빠 늦을 뿐일 수 있다.
+    tabs["targets"].append({"id": "confirm", "type": "page", "title": "국세청 홈택스", "url": browser.MAIN_URL,
+                            "webSocketDebuggerUrl": "ws://x/confirm"})
+    tabs["responsive"] = {"ws://x/new"}
+    p = FakePlaywright([PwTimeout("t1")])
+    with pytest.raises(browser.ChromeUnresponsive, match="확인 창") as raised:
+        browser.connect_chrome(p)
+    assert "PC가 바쁘면" in str(raised.value)
+    assert tabs["opened"] == [] and tabs["closed"] == []
+
+
+def test_about_blank_탭도_빈_탭으로_본다():
+    assert browser._is_blank({"title": "about:blank", "url": "about:blank"})
+    assert browser._is_blank({"title": "  ", "url": browser.MAIN_URL})
+    assert not browser._is_blank({"title": "국세청 홈택스", "url": browser.MAIN_URL})
+
+
+def test_탭이_모두_답하는데_연결이_안_되면_PC가_바쁠_수_있다고_알린다(tabs):
+    tabs["targets"][0]["title"] = "국세청 홈택스"
+    tabs["responsive"] = {"ws://x/old"}
+    p = FakePlaywright([PwTimeout("t1"), PwTimeout("t2")])
+    with pytest.raises(browser.ChromeUnresponsive, match="PC가 바쁘면 잠시 뒤 다시 실행"):
+        browser.connect_chrome(p)
+    assert tabs["opened"] == [] and tabs["closed"] == []
+
+
+def test_빈_탭은_계산에_답해도_바꾼다(tabs):
+    # 멈춘 빈 탭이 Runtime.evaluate에는 답하면서 Playwright 연결을 막은 실측(2026-12-12)
+    tabs["responsive"] = {"ws://x/old", "ws://x/new"}
+    p = FakePlaywright([PwTimeout("t1"), "browser"])
+    assert browser.connect_chrome(p) == "browser"
+    assert tabs["closed"] == ["old"]
+
+
 def test_응답하는_탭은_닫지_않는다(tabs):
-    tabs["targets"].append({"id": "ok", "type": "page", "webSocketDebuggerUrl": "ws://x/ok"})
+    tabs["targets"].append({"id": "ok", "type": "page", "title": "국세청 홈택스", "url": browser.MAIN_URL,
+                            "webSocketDebuggerUrl": "ws://x/ok"})
     tabs["responsive"] = {"ws://x/new", "ws://x/ok"}
     browser._replace_stuck_tabs(browser.PORT, browser.MAIN_URL, "홈택스")
     assert tabs["closed"] == ["old"]

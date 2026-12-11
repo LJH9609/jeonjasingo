@@ -12,13 +12,15 @@ const ENDPOINT = `http://127.0.0.1:${PORT}`;
 const execute = promisify(execFile);
 const LOGIN_URL = "https://www.wetax.go.kr/login.do";
 // 붙을 때 응답 없는 탭이 있으면 Playwright 연결이 그 탭을 기다리며 멈춘다.
-// 처음 연결은 짧게 기다리고, 넘기면 멈춘 탭을 새 탭으로 바꾼 뒤 한 번 더 붙는다(2026-12-12).
-const FIRST_CONNECT_MS = 10000;
+// 처음 연결은 짧게 기다리고, 넘기면 멈춘 빈 탭을 새 탭으로 바꾼 뒤 한 번 더 붙는다(2026-12-12).
+// 정상 연결도 PC가 바쁘면 8초쯤 걸려(2026-12-12 검토 실측) 처음 대기는 25초로 둔다.
+const FIRST_CONNECT_MS = 25000;
 const RETRY_CONNECT_MS = 60000;
 const PROBE_MS = 3000;
 const NEW_TAB_MS = 15000;
 export const STUCK_MESSAGE = "위택스 전용 Chrome 탭이 응답하지 않습니다. 전용 Chrome 창에 뜬 안내·권한 창"
-  + "(확장 프로그램 안내, 알림 권한 등)을 직접 닫거나 허용한 뒤 다시 실행하세요. "
+  + "(확장 프로그램 안내, 알림 권한 등)이나 확인 창을 직접 처리한 뒤 다시 실행하세요. "
+  + "PC가 바쁘면 잠시 뒤 다시 실행하세요. "
   + "그래도 같으면 전용 Chrome 창을 모두 닫고 다시 실행하세요.";
 
 export class ChromePage {
@@ -128,14 +130,24 @@ const devtools = {
   responds,
 };
 
-/** 응답 없는 탭을 새 위택스 탭으로 바꾼다. 새 탭도 응답하지 않으면 STUCK_MESSAGE 오류. */
+/** 이번 고장처럼 아무 화면도 뜨지 않은 탭(제목 없음, about:blank)인가. */
+export function isBlank(target) {
+  return !String(target.title ?? "").trim() || ["", "about:blank"].includes(target.url ?? "");
+}
+
+/** 연결이 시간 초과일 때 빈 탭(제목 없음, about:blank)을 새 위택스 탭으로 바꾼다.
+ * 화면이 뜬 탭(제목 있음)이 답하지 않으면 확인 창이 떠 있거나 PC가 바빠 늦을 뿐일 수 있어
+ * (2026-12-12 검토 실측) 어떤 탭도 닫지 않고 STUCK_MESSAGE 오류로 끝낸다.
+ * 빈 탭은 응답 확인 없이 바꾼다. 멈춘 빈 탭이 `1` 계산에는 가끔 답하면서도 Playwright 연결을
+ * 막았고(2026-12-12 실측, 앞으로 가져와도 같음), 빈 탭은 닫아도 잃을 화면이 없다. */
 export async function replaceStuckTabs(tools = devtools, newTabMs = NEW_TAB_MS) {
   let stuck, fresh;
   try {
-    stuck = [];
-    for (const target of await tools.targets()) {
-      if (!await tools.responds(target.webSocketDebuggerUrl ?? "")) stuck.push(target);
+    const targets = await tools.targets();
+    for (const target of targets) {
+      if (!isBlank(target) && !await tools.responds(target.webSocketDebuggerUrl ?? "")) throw new Error(STUCK_MESSAGE);
     }
+    stuck = targets.filter(isBlank);
     if (!stuck.length) return;
     // 멈춘 탭이 창의 마지막 탭이면 닫을 때 창이 함께 닫히므로 새 탭을 먼저 연다.
     fresh = await tools.open(LOGIN_URL);

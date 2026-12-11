@@ -22,14 +22,16 @@ PROFILE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "yangdoseoksa" / "
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 MAIN_URL = "https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
 # 붙을 때 응답 없는 탭이 있으면 Playwright 연결이 그 탭을 기다리며 멈춘다(기본 180초).
-# 처음 연결은 짧게 기다리고, 넘기면 멈춘 탭을 새 탭으로 바꾼 뒤 한 번 더 붙는다(2026-12-12).
-FIRST_CONNECT_MS = 10_000
+# 처음 연결은 짧게 기다리고, 넘기면 멈춘 빈 탭을 새 탭으로 바꾼 뒤 한 번 더 붙는다(2026-12-12).
+# 정상 연결도 PC가 바쁘면 8초쯤 걸려(2026-12-12 검토 실측) 처음 대기는 25초로 둔다.
+FIRST_CONNECT_MS = 25_000
 RETRY_CONNECT_MS = 60_000
 PROBE_SECONDS = 3.0
 NEW_TAB_SECONDS = 15.0
 STUCK_MESSAGE = (
     "{name} 전용 Chrome 탭이 응답하지 않습니다. 전용 Chrome 창에 뜬 안내·권한 창"
-    "(확장 프로그램 안내, 알림 권한 등)을 직접 닫거나 허용한 뒤 다시 실행하세요. "
+    "(확장 프로그램 안내, 알림 권한 등)이나 확인 창을 직접 처리한 뒤 다시 실행하세요. "
+    "PC가 바쁘면 잠시 뒤 다시 실행하세요. "
     "그래도 같으면 전용 Chrome 창을 모두 닫고 다시 실행하세요."
 )
 
@@ -79,6 +81,11 @@ def _page_targets(port: int) -> list[dict]:
 def _open_tab(port: int, url: str) -> dict:
     # Chrome 111부터 /json/new 는 PUT만 받는다.
     return json.loads(_devtools(port, "/json/new?" + urllib.parse.quote(url, safe=":/?=&"), method="PUT"))
+
+
+def _is_blank(target: dict) -> bool:
+    """이번 고장처럼 아무 화면도 뜨지 않은 탭(제목 없음, about:blank)인가."""
+    return not str(target.get("title", "")).strip() or target.get("url", "") in ("", "about:blank")
 
 
 def _close_tab(port: int, target_id: str) -> None:
@@ -166,10 +173,20 @@ def _responds(ws_url: str, timeout: float = PROBE_SECONDS) -> bool:
 
 
 def _replace_stuck_tabs(port: int, home_url: str, name: str) -> None:
-    """응답 없는 탭을 home_url 새 탭으로 바꾼다. 새 탭도 응답하지 않으면 ChromeUnresponsive."""
+    """연결이 시간 초과일 때 빈 탭(제목 없음, about:blank)을 home_url 새 탭으로 바꾼다.
+
+    화면이 뜬 탭(제목 있음)이 답하지 않으면 확인 창이 떠 있거나 PC가 바빠 늦을 뿐일 수 있어
+    (2026-12-12 검토 실측) 어떤 탭도 닫지 않고 ChromeUnresponsive로 끝낸다.
+    빈 탭은 응답 확인 없이 바꾼다. 멈춘 빈 탭이 `1` 계산에는 가끔 답하면서도 Playwright 연결을
+    막았고(2026-12-12 실측, 앞으로 가져와도 같음), 빈 탭은 닫아도 잃을 화면이 없다.
+    새 탭도 응답하지 않으면 ChromeUnresponsive.
+    """
     message = STUCK_MESSAGE.format(name=name)
     try:
-        stuck = [t for t in _page_targets(port) if not _responds(t.get("webSocketDebuggerUrl", ""))]
+        targets = _page_targets(port)
+        if any(not _is_blank(t) and not _responds(t.get("webSocketDebuggerUrl", "")) for t in targets):
+            raise ChromeUnresponsive(message)
+        stuck = [t for t in targets if _is_blank(t)]
         if not stuck:
             return
         # 멈춘 탭이 창의 마지막 탭이면 닫을 때 창이 함께 닫히므로 새 탭을 먼저 연다.
@@ -184,7 +201,7 @@ def _replace_stuck_tabs(port: int, home_url: str, name: str) -> None:
         time.sleep(0.5)
     for target in stuck:
         _close_tab(port, target.get("id", ""))
-    print(f"STEP 전용 Chrome: 응답 없는 탭 {len(stuck)}개를 닫고 새 탭으로 엽니다", flush=True)
+    print(f"STEP 전용 Chrome: 빈 탭 {len(stuck)}개를 닫고 새 탭으로 엽니다", flush=True)
 
 
 def _is_timeout(exc: BaseException) -> bool:

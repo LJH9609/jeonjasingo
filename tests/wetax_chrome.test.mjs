@@ -51,10 +51,10 @@ test("미검증 헤드리스 실행은 Chrome 연결 전에 차단한다",async(
 
 function timeoutError() { const err=new Error("Timeout exceeded"); err.name="TimeoutError"; return err; }
 
-function fakeTabs(responsive) {
+function fakeTabs(responsive, targets=[{id:"old",title:"",url:"https://www.wetax.go.kr/login.do",webSocketDebuggerUrl:"ws://x/old"}]) {
   const seen={opened:[],closed:[]};
   return {seen,tools:{
-    targets:async()=>[{id:"old",webSocketDebuggerUrl:"ws://x/old"}],
+    targets:async()=>targets,
     open:async url=>{seen.opened.push(url);return {id:"new",webSocketDebuggerUrl:"ws://x/new"};},
     close:async id=>{seen.closed.push(id);},
     responds:async url=>responsive.has(url),
@@ -65,16 +65,16 @@ test("정상 연결이면 탭을 건드리지 않는다",async()=>{
   const {seen,tools}=fakeTabs(new Set());
   const waits=[];
   assert.equal(await connectWithRecovery(async ms=>{waits.push(ms);return "browser";},tools),"browser");
-  assert.deepEqual(waits,[10000]);
+  assert.deepEqual(waits,[25000]);
   assert.deepEqual(seen,{opened:[],closed:[]});
 });
 
 test("응답 없는 탭은 위택스 새 탭으로 바꾸고 다시 붙는다",async()=>{
   const {seen,tools}=fakeTabs(new Set(["ws://x/new"]));
   const waits=[];
-  const browser=await connectWithRecovery(async ms=>{waits.push(ms);if(waits.length===1)throw timeoutError();return "browser";},tools);
+  const browser=await connectWithRecovery(async ms=>{waits.push(ms);if(waits.length===1)throw timeoutError();return "browser";},tools,50);
   assert.equal(browser,"browser");
-  assert.deepEqual(waits,[10000,60000]);
+  assert.deepEqual(waits,[25000,60000]);
   assert.deepEqual(seen,{opened:["https://www.wetax.go.kr/login.do"],closed:["old"]});
 });
 
@@ -83,6 +83,29 @@ test("새 탭도 응답하지 않으면 안내·권한 창을 확인하라는 �
   await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),
     err=>err.message===STUCK_MESSAGE&&/안내·권한 창/.test(err.message));
   assert.deepEqual(seen.closed,["new"]);
+});
+
+test("확인 창이 떠 있거나 늦게 답하는 화면 탭(제목 있음)은 닫지 않고 안내 오류로 끝난다",async()=>{
+  const {seen,tools}=fakeTabs(new Set(["ws://x/new"]),[
+    {id:"blank",title:"",url:"about:blank",webSocketDebuggerUrl:"ws://x/blank"},
+    {id:"confirm",title:"위택스",url:"https://www.wetax.go.kr/etr/lit/b0702/B070202M12.do",webSocketDebuggerUrl:"ws://x/confirm"},
+  ]);
+  await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),
+    err=>err.message===STUCK_MESSAGE&&/확인 창/.test(err.message)&&/PC가 바쁘면/.test(err.message));
+  assert.deepEqual(seen,{opened:[],closed:[]});
+});
+
+test("멈춘 빈 탭은 계산에 답해도 바꾼다",async()=>{
+  const {seen,tools}=fakeTabs(new Set(["ws://x/old","ws://x/new"]));
+  const waits=[];
+  await connectWithRecovery(async ms=>{waits.push(ms);if(waits.length===1)throw timeoutError();return "browser";},tools,50);
+  assert.deepEqual(seen,{opened:["https://www.wetax.go.kr/login.do"],closed:["old"]});
+});
+
+test("탭이 모두 답하는데 연결이 안 되면 PC가 바쁠 수 있다고 알린다",async()=>{
+  const {seen,tools}=fakeTabs(new Set(["ws://x/old"]),[{id:"old",title:"위택스",url:"https://www.wetax.go.kr/",webSocketDebuggerUrl:"ws://x/old"}]);
+  await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),/PC가 바쁘면 잠시 뒤 다시 실행/);
+  assert.deepEqual(seen,{opened:[],closed:[]});
 });
 
 test("시간 초과가 아닌 연결 오류는 그대로 올린다",async()=>{
