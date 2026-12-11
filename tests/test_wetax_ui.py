@@ -35,7 +35,7 @@ def test_ui_separates_login_validation_and_automatic_submission(window, monkeypa
     assert calls == ["open", "prepare", "run"]
     assert ".Y13" in window.path.placeholderText()
     assert "위택스" in window.windowTitle()
-    assert "실제 제출" in window.summary.text()
+    assert "직접 누르세요" in window.summary.text()  # 2026-12-11: 「제출」은 사용자가 누른다
     assert window.out_dir.isHidden()
 
 
@@ -174,3 +174,12 @@ def test_real_process_stdin_eof_stderr_result_and_completion_reach_the_gui(windo
         pytest.fail("표준입력이 끝나지 않아 Ego Lite 대역 프로세스가 멈췄습니다.")
     assert "서식검증 통과" in window.summary.text()
     assert window.start_button.isEnabled()
+
+
+def test_run_leaves_the_submit_button_to_the_user_unless_auto_submit(tmp_path):
+    source = tmp_path / "가상.Y13"
+    source.write_bytes(b"\r\n".join(prefix.ljust(size, b" ") for prefix, size in (
+        (b"01C116300", 161), (b"02C116300", 962), (b"03C116300", 250),
+    )) + b"\r\n")
+    assert configuration("run", source, root=tmp_path)["auto_submit"] is False
+    assert configuration("run", source, root=tmp_path, auto_submit=True)["auto_submit"] is True

@@ -6,14 +6,17 @@
 01 확정)대로 고른다.
 
   py -m hometax.conversion login <세목>                      # 로그인 후 그 세목의 파일변환신고 화면 열기
-  py -m hometax.conversion run <세목> <신고파일> [저장폴더]  # 로그인부터 제출·접수증·파일명 변경까지 한 번에(화면 버튼)
+  py -m hometax.conversion run <세목> <신고파일> [저장폴더] [--auto-submit]  # 로그인부터 접수증·파일명 변경까지(화면 버튼)
   py -m hometax.conversion prepare <세목> <신고파일>         # 로그인부터 검증·제출 목록까지
   py -m hometax.conversion validate <세목> <신고파일>        # 올리고 검증, 제출 목록 요약을 보여 주고 멈춘다
-  py -m hometax.conversion submit <신고파일> <저장폴더>      # 승인 뒤: 제출, 접수증(·납부서) PDF 저장
+  py -m hometax.conversion submit <신고파일> <저장폴더>      # 프로그램이 「전자파일 제출하기」를 누른다(명시적 선택)
   py -m hometax.conversion receipt <접수번호> <저장폴더>     # 이미 접수된 건의 접수증(·납부서)만 다시 받기
+  py -m hometax.conversion release <신고파일>               # 「제출 여부 확인 필요」 풀기(홈택스에서 미접수를 확인한 뒤에만)
 
 세목은 양도소득세·증여세·상속세(또는 transfer·gift·inheritance).
-신고 창(submit_ui)은 run으로 확인 없이 끝까지 진행한다(결정 0011, 2026-10-19).
+run은 기본으로 제출 목록에서 멈추고, 사용자가 Chrome에서 「전자파일 제출하기」와 확인 창을 직접 누르기를
+기다린다. 접수 완료 화면이 보이면 접수증·납부서를 받고 이름을 바꾼다(2026-12-11 사용자 결정: 올리기·검증·첨부는
+자동, 「제출」은 사용자가 직접). `--auto-submit`을 주면 예전처럼 프로그램이 누른다(결정 0011, 2026-10-19).
 세액이 있으면 납부서도 받는다(납부서 저장 실패는 접수에 영향 없이 사유만 알린다).
 """
 from __future__ import annotations
@@ -27,9 +30,9 @@ from pathlib import Path
 
 from . import checkpoint, credentials, login as login_module, popups, runlog
 from .amounts import file_amounts, installment
-from .browser import hometax_page
+from .browser import MAIN_URL, hometax_page
 from .login import login
-from .receipt_name import rename_receipt
+from .receipt_name import rename_hint, rename_outputs
 
 MENU_URL = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
             "&tmIdx=04&tm2lIdx=0405000000&tm3lIdx={code}")
@@ -505,16 +508,88 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
         if any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)):
             _confirm(page, "신고서를 제출하시겠습니까")
         _wait_receipt(page)
-        found = re.search(r"\d{3}-\d{4}-\d-\d{6,}", page.locator("body").inner_text())
-        if found is None:  # 제출 기록은 submitting으로 남아 자동 재제출하지 않는다
-            raise RuntimeError("접수 완료 화면에서 접수번호를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하고, "
-                               "접수됐으면 `py -m hometax.conversion receipt <접수번호> <폴더> <세목>`으로 접수증을 받으세요.")
-        receipt_no = found[0]
-        print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
-        checkpoint.mark_submitted(state, sha256, receipt_no)
-        page.get_by_text("닫기", exact=True).filter(visible=True).last.click()
-        expected = 2 if (installment(filing) or 0) > 0 else None
-        return _save_receipts(page, receipt_no, out_dir, bool(row.payable), expected)
+        return _after_accepted(page, filing, state, sha256, row, out_dir)
+
+
+def _after_accepted(page, filing: Path, state: dict, sha256: str, row, out_dir: Path) -> dict[str, str]:
+    """접수 완료 화면에서 접수번호를 읽어 이력에 남기고 접수증(·납부서)을 받는다."""
+    found = re.search(r"\d{3}-\d{4}-\d-\d{6,}", page.locator("body").inner_text())
+    if found is None:  # 제출 기록은 submitting으로 남아 자동 재제출하지 않는다
+        raise RuntimeError("접수 완료 화면에서 접수번호를 읽지 못했습니다. 홈택스 신고내역에서 접수 여부를 확인하고, "
+                           "접수됐으면 `py -m hometax.conversion receipt <접수번호> <폴더> <세목>`으로 접수증을 받으세요.")
+    receipt_no = found[0]
+    print(f"접수번호: {receipt_no}", flush=True)  # 접수증 저장이 실패해도 번호는 남긴다
+    checkpoint.mark_submitted(state, sha256, receipt_no)
+    page.get_by_text("닫기", exact=True).filter(visible=True).last.click()
+    expected = 2 if (installment(filing) or 0) > 0 else None
+    return _save_receipts(page, receipt_no, out_dir, bool(row.payable), expected)
+
+
+USER_SUBMIT_WAIT = 30 * 60  # 사용자가 「전자파일 제출하기」를 누르기를 기다리는 시간(초)
+USER_SUBMIT_PROMPT = ("Chrome 홈택스 화면에서 제출 목록을 확인하고 「전자파일 제출하기」와 확인 창을 직접 누르세요. "
+                      "접수 완료 화면이 보이면 이어서 접수증·납부서를 받습니다.")
+
+
+def wait_for_user_submit(filing: Path, out_dir: Path, timeout: float = USER_SUBMIT_WAIT,
+                         poll: float = 1.0) -> dict[str, str]:
+    """validate가 남긴 제출 목록에서 멈추고 사용자가 직접 제출하기를 기다린다. 프로그램은 제출 단추·확인 창·
+    인증서 서명창을 누르지 않는다. 「접수 되었습니다」가 보이면 접수증(·납부서)을 받는다.
+
+    기다리는 동안은 이력을 submitting으로 둔다(사용자가 눌렀을 수 있으므로 자동 재제출하지 않는다). 시간이 다 됐는데
+    제출 목록에 이번 신고가 그대로 「미제출」이면 누르지 않은 것이므로 이력을 되돌리고 멈춘다."""
+    with checkpoint.locked(), hometax_page() as page:
+        sha256 = checkpoint.digest(filing)
+        state = checkpoint.read()
+        checkpoint.assert_not_submitted(state, sha256)
+        rows = _pending_rows(page)
+        if len(rows) != 1 or not rows[0].status.startswith("미제출"):
+            raise RuntimeError(f"제출 목록이 한 건의 미제출 신고가 아닙니다: {rows}")
+        row = rows[0]
+        checkpoint.assert_current(state, sha256, row, page)
+        checkpoint.mark_submitting(state, sha256)
+        print("STEP 제출 대기(사용자가 직접 제출)", flush=True)  # 「STEP 제출」을 담아 취소 때 화면이 접수 가능성을 알린다
+        print(USER_SUBMIT_PROMPT, flush=True)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if _visible(page, "접수 되었습니다"):
+                if sha256 != checkpoint.digest(filing):
+                    raise RuntimeError("기다리는 동안 신고 파일이 바뀌었습니다. 접수 여부를 홈택스에서 확인하세요.")
+                print("STEP 접수 확인(사용자 제출)", flush=True)
+                return _after_accepted(page, filing, state, sha256, row, out_dir)
+            if checkpoint.cancel_requested():
+                if _give_back_if_untouched(page, state, sha256):
+                    raise RuntimeError("취소했습니다. 제출 단추를 누르기 전이라 제출하지 않았습니다. 다시 진행할 수 있습니다.")
+                raise checkpoint.NeedsCheck("취소했습니다. " + checkpoint.NEEDS_CHECK_TEXT)
+            time.sleep(poll)
+        if _give_back_if_untouched(page, state, sha256):
+            raise TimeoutError(f"{int(timeout // 60)}분 동안 제출 단추를 누르지 않아 제출하지 않았습니다. 다시 진행할 수 있습니다.")
+        raise checkpoint.NeedsCheck(f"{int(timeout // 60)}분 동안 접수 완료 화면을 보지 못했습니다. "
+                                    + checkpoint.NEEDS_CHECK_TEXT + " 접수됐으면 "
+                                    "`py -m hometax.conversion receipt <접수번호> <폴더> <세목>`으로 접수증을 받습니다.")
+
+
+def _give_back_if_untouched(page, state: dict, sha256: str) -> bool:
+    """사용자가 제출하지 않은 것이 확실할 때만 이력을 되돌리고 True. 모르면 미제출로 적지 않는다(이력은 submitting).
+
+    되돌리는 조건(2026-12-11 검토): 화면 안 알림(확인 창)과 인증서 서명창이 없고, 제출 목록에 이번 신고가 그대로 「미제출」
+    한 건이며, 「접수 되었습니다」가 없다. 그다음 화면을 제출 단추가 없는 홈택스 첫 화면으로 옮기고, 옮겨져 제출 단추가
+    보이지 않는 것을 확인한 뒤에만 지운다. 되돌린 직후 남은 화면에서 사용자가 제출해 기록과 어긋나는 일을 막는다."""
+    try:
+        if popups.visible_messages(page) or login_module._cert_password(page) is not None:
+            return False  # 사용자가 확인 창·서명창을 누르는 중일 수 있다
+        rows = _pending_rows(page)
+        if len(rows) != 1 or not rows[0].status.startswith("미제출") or _visible(page, "접수 되었습니다"):
+            return False
+        page.goto(MAIN_URL)
+        if _visible(page, "전자파일 제출하기") or _visible(page, "접수 되었습니다"):
+            return False
+    except Exception:
+        return False
+    state.setdefault("history", {}).pop(sha256, None)
+    checkpoint.write(state)
+    print("제출 목록이 그대로 「미제출」이라 제출하지 않은 것으로 보고, 화면을 첫 화면으로 옮긴 뒤 이력을 되돌렸습니다. "
+          "다시 진행할 수 있습니다.", flush=True)
+    return True
 
 
 def _save_receipts(page, receipt_no: str, out_dir: Path, payment: bool | None,
@@ -702,7 +777,17 @@ def main(argv: list[str]) -> int:
         return _main(argv, log)
 
 
+def _owner(filing: Path) -> str:
+    """접수증·납부서 이름의 성명과 견줄 신고인 성명. 읽지 못하는 세목(상속세)은 빈 문자열(성명은 보지 않는다)."""
+    from .batch import taxpayer_name
+    try:
+        return taxpayer_name(filing)
+    except (OSError, ValueError):
+        return ""
+
+
 def _main(argv: list[str], log: Path | None) -> int:
+    filing, tax = None, ""
     try:
         if len(argv) == 2 and argv[0] == "login":  # 로그인하고 그 세목의 파일변환신고 화면까지 연다
             tax = tax_name(argv[1])
@@ -717,23 +802,35 @@ def _main(argv: list[str], log: Path | None) -> int:
                 print(f"{row.name} {row.period} {row.form} {row.status} 과세표준 {row.tax_base:,} 납부세액 {row.payable:,}")
             print("RESULT " + json.dumps({"rows": [asdict(row) for row in rows]}, ensure_ascii=False))
             return 0
+        if len(argv) == 2 and argv[0] == "release":  # 사용자가 홈택스에서 확인한 뒤 고른 경우에만(신고 창이 묻는다)
+            print(checkpoint.release(checkpoint.digest(Path(argv[1]))))
+            print("RESULT {}")
+            return 0
+        auto_submit = "--auto-submit" in argv  # 명시적으로 고를 때만 프로그램이 제출 단추를 누른다
+        argv = [a for a in argv if a != "--auto-submit"]
         if len(argv) in (3, 4) and argv[0] == "run":  # 화면의 「신고 진행」: 로그인부터 파일명 변경까지 한 번에
             tax, filing = tax_name(argv[1]), Path(argv[2])
             out_dir = Path(argv[3]) if len(argv) == 4 else filing.parent  # 저장 폴더를 주지 않으면 신고 파일 폴더
             for row in prepare(tax, filing):
                 print(f"{row.name} {row.period} {row.form} 과세표준 {row.tax_base:,} 납부세액 {row.payable:,}", flush=True)
-            argv = ["submit", str(filing), str(out_dir)]
+            if auto_submit:
+                argv = ["submit", str(filing), str(out_dir)]
+            else:
+                saved = wait_for_user_submit(filing, out_dir)
+                argv = ["saved"]
         if len(argv) in (3, 4) and argv[0] == "receipt":  # 이미 접수된 건의 접수증(·납부서)만 다시 받기
-            saved = fetch_receipts(argv[1], Path(argv[2]), tax_name(argv[3]) if len(argv) == 4 else "증여세")
+            tax = tax_name(argv[3]) if len(argv) == 4 else "증여세"
+            saved = fetch_receipts(argv[1], Path(argv[2]), tax)
             argv = ["saved"]
         elif len(argv) == 3 and argv[0] == "submit":
-            saved = submit(Path(argv[1]), Path(argv[2]))
+            filing = Path(argv[1])
+            form = filing.read_bytes()[2:7].decode("ascii", "replace")
+            tax = next((name for name, (_, code) in TAXES.items() if code and form.startswith(code)), "")
+            saved = submit(filing, Path(argv[2]))
         if argv[:1] in (["saved"], ["submit"]):
-            for key in [k for k in saved if k == "receipt" or k.startswith("payment") and k != "payment_error"]:
-                if Path(saved[key]).is_file():
-                    renamed = rename_receipt(Path(saved[key]))
-                    saved[key] = str(renamed)
-                    print(f"{'접수증' if key == 'receipt' else '납부서'}: {renamed}")
+            problems = rename_outputs(saved, _owner(filing) if filing is not None else "")
+            if problems:  # 접수는 끝났다. 완료로 넘기지 않고 빠진 것을 결과에 남긴다(docs/handoff-renamer.md)
+                saved["rename_error"] = " / ".join(problems) + " " + rename_hint(tax)
             if "payment_error" in saved:
                 print(saved["payment_error"])
             print("RESULT " + json.dumps(saved, ensure_ascii=False))
@@ -745,6 +842,11 @@ def _main(argv: list[str], log: Path | None) -> int:
         print(f"NEED_LOGIN {exc.item_ref}")
         print(f"ERROR {credentials.mask_text(str(exc))}")
         return credentials.EXIT_NEED_LOGIN
+    except checkpoint.NeedsCheck as exc:
+        runlog.exception()
+        print(f"{checkpoint.NEEDS_CHECK} 홈택스")
+        print(f"ERROR {credentials.mask_text(str(exc))}")
+        return 1
     except (credentials.AuthBlockedCredentialError, credentials.AuthRejectedError) as exc:
         runlog.exception()
         if log is not None:

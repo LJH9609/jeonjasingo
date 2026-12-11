@@ -27,6 +27,7 @@ export function assertPending(state, { sha256, marker, rows, pathname }) {
 
 export function assertNotSubmitted(history, sha256) {
   if (["submitting", "submitted", "submission_unknown"].includes(history?.[sha256]?.status)) {
+    if (history[sha256].status === "submitting") throw new Error("이 파일은 제출 단계에서 멈춰 제출 여부를 모릅니다. 위택스 신고내역에서 접수됐는지 확인하세요. 접수되지 않은 것을 확인했으면 신고 창에서 「확인 필요 풀기」를 고르거나 py -m wetax.conversion release <신고파일>로 풀고 다시 진행합니다. 자동 재제출하지 않습니다.");
     throw new Error("이 파일은 제출했거나 접수 여부가 불명확합니다. 위택스 신고내역을 확인하세요. 자동 재제출하지 않습니다.");
   }
 }

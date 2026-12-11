@@ -60,12 +60,20 @@ async function fixture(t, options={}) {
   const raw=Buffer.from("synthetic-file");
   await writeFile(filing,raw);
   const config={action:"prepare",filing,sha256:createHash("sha256").update(raw).digest("hex"),
-    state_file:join(dir,"state.json"),cancel_file:join(dir,"cancel"),space_name:"unit-test"};
+    state_file:join(dir,"state.json"),cancel_file:join(dir,"cancel"),space_name:"unit-test",
+    // 아래 예전 시험은 프로그램이 제출 단추를 누르는 명시적 선택(auto_submit)을 본다. 기본(사용자 제출)은 user 시험이 본다.
+    auto_submit:options.auto_submit ?? true, user_submit_wait_ms:options.wait_ms ?? 50, user_submit_poll_ms:1};
   const calls=[];
   const screen=valid();
   const page={label:"p1",
     async url(){return "https://www.wetax.go.kr/etr/lit/b0703/B070301M11.do";},
-    async goto(url){calls.push(["goto",url]);}, async waitForSelector(){}, async waitForFunction(){},
+    async goto(url){
+      calls.push(["goto",url]);
+      // 검증 뒤(표식 있음) 업로드 화면으로 옮기면 제출 단추가 없는 화면이 된다. moveFails면 그대로 남는다(옮기기 실패).
+      if (screen.marker && url.endsWith("B070301M10.do") && !options.moveFails) {
+        screen.pathname="/etr/lit/b0703/B070301M10.do"; screen.submitVisible=false;
+      }
+    }, async waitForSelector(){}, async waitForFunction(){},
     async waitForURL(){}, async waitForLoadState(){},
     async setInputFiles(selector,files){calls.push(["upload",files]);},
     async click(selector){
@@ -79,6 +87,10 @@ async function fixture(t, options={}) {
     async info(){return {};}, async acceptDialog(){calls.push(["accept"]);},
     async evaluate(fn,arg){
       const source=fn.toString();
+      if (source.replace(/\s/g,"")==="()=>location.pathname") {
+        if (options.onPoll) await options.onPoll(config,screen);
+        return options.paths?.length ? options.paths.shift() : VALIDATION_PATH;
+      }
       if (source.includes('e.textContent.trim() === "로그아웃"')) return options.loggedIn ?? true;
       if (source.includes('querySelectorAll("h1,h2')) return null;
       if (source.includes("!!document.querySelector('input[type=\"file\"]')")) return options.uploadReady ? options.uploadReady.shift() : true;
@@ -223,4 +235,75 @@ test("다시 로그인해도 끊겨 있으면 파일을 올리지 않고 멈춘�
   assert.equal(calls.filter(c=>c[0]==="login").length,1);
   assert(!calls.some(c=>c[0]==="upload"));
   assert(lines.some(l=>l.startsWith("ERROR") && l.includes("끊겨")));
+});
+
+test("기본(사용자 제출)은 제출 단추·확인 창을 누르지 않고 사용자가 낸 결과 화면을 읽는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,paths:[VALIDATION_PATH,VALIDATION_PATH,RESULT_PATH],
+    result:"제출 완료 접수번호 123456789012",wait_ms:5000});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  assert(!calls.some(c=>c[0]==="accept"));
+  assert(lines.includes("STEP 제출 대기(사용자가 직접 제출)"));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitted");
+});
+
+test("사용자가 누르지 않은 채 시간이 지나면 이력을 되돌려 다시 진행할 수 있다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출하지 않았습니다")));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.history[config.sha256],undefined);
+  assert.equal(state.status,"validated");
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+});
+
+test("기다리는 중 화면이 검증 화면에서 벗어났으면(눌렀을 수 있음) 시간이 지나도 이력을 남겨 재제출을 막는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,onPoll:async(c,screen)=>{screen.pathname="/etr/other.do";}});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("자동 재제출하지 않습니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+  const count=calls.length;
+  await run({...config,action:"run"});
+  assert.equal(calls.length,count);
+});
+
+test("기다리는 중 취소하면 누르기 전이면 이력을 되돌린다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,wait_ms:5000,onPoll:async c=>writeFile(c.cancel_file,"")});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.includes("제출 단추를 누르기 전이라 제출하지 않았습니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256],undefined);
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+});
+
+test("되돌리기 전에 화면을 제출 단추가 없는 곳으로 옮기지 못하면 이력을 지우지 않는다",async t=>{
+  const {config}=await fixture(t,{auto_submit:false,moveFails:true});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출 여부를 모릅니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+});
+
+test("확인 창이 떠 있으면(사용자가 누르는 중) 시간이 지나도 이력을 되돌리지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  const page=(await globalThis.taskSpace()).page();
+  page.info=async()=>({dialog:{type:"confirm",message:"제출하시겠습니까?"}});
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+  assert.equal(calls.filter(c=>c[0]==="goto" && c[1].endsWith("B070301M10.do")).length,1);  // 처음 업로드 화면만. 되돌리려 옮기지 않았다
+  assert(lines.some(m=>m.includes("제출 여부를 모릅니다")));
+});
+
+test("제출 단계에서 멈춘 파일은 다시 실행하면 「확인 필요」로 알리고 브라우저에 쓰지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,moveFails:true});
+  await run({...config,action:"run"});
+  const before=calls.length;
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(calls.length,before);
+  assert(lines.some(m=>m.includes("확인 필요 풀기")));
 });

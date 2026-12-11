@@ -1,0 +1,156 @@
+"""취소는 「제출 대기」를 정상 종료 길로 멈추고, 멈춘 파일은 사용자가 고를 때만 푼다(2026-12-11 검토)."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from hometax import batch, checkpoint
+from submit_ui import batch as ui_batch, hometax as ui_hometax, stopping
+from submit_ui.qt_app import configure_application
+from wetax import conversion as wetax_conversion
+
+WAITING = "STEP [1/2] 홈택스 양도소득세 신고: a.01\n  STEP 제출 대기(사용자가 직접 제출)\n"
+
+
+@pytest.fixture(scope="module")
+def app():
+    instance = QApplication.instance() or QApplication([])
+    configure_application(instance)
+    return instance
+
+
+def test_cancel_file_name_is_shared_by_hometax_wetax_and_the_windows():
+    assert wetax_conversion.CANCEL_ENV == checkpoint.CANCEL_ENV == stopping.CANCEL_ENV
+
+
+def test_waiting_for_user_is_only_the_latest_wait_not_a_finished_one():
+    assert stopping.waiting_for_user(WAITING)
+    assert not stopping.waiting_for_user(WAITING + "  STEP 접수 확인(사용자 제출)\n")
+    assert not stopping.waiting_for_user(WAITING + "STEP [1/2] saved\n")
+    assert not stopping.waiting_for_user("STEP 파일 올리기\n")
+
+
+def test_needs_check_is_recognised_from_either_program():
+    assert stopping.needs_check("NEEDS_CHECK 홈택스\nERROR …")
+    assert stopping.needs_check("ERROR 제출 단계에서 멈춰 제출 여부를 모릅니다. …")
+    assert stopping.needs_check("ERROR 다른 위택스 작업이 진행 중이거나 이전 작업이 중단되었습니다(잠금 파일이 남음).")
+    assert not stopping.needs_check("ERROR 검증 오류: 형식 1명")
+
+
+class Running:
+    def __init__(self, log):
+        self.log = log
+
+    def state(self):
+        return ui_batch.QProcess.ProcessState.Running
+
+    def processId(self):
+        return 4321
+
+    def kill(self):
+        self.log.append("kill")
+
+
+def test_hometax_cancel_while_waiting_asks_the_command_to_stop_instead_of_killing(app, tmp_path, monkeypatch):
+    window = ui_hometax.HometaxDialog("양도소득세")
+    log = []
+    timers = []
+    monkeypatch.setattr(ui_hometax.QTimer, "singleShot", lambda ms, fn: timers.append(fn))
+    window.process = Running(log)
+    window.output = WAITING
+    window.cancel_file = str(tmp_path / "cancel")
+    window.cancel()
+    assert (tmp_path / "cancel").exists() and log == []  # 정상 종료 길: 되돌림이 돈다
+    timers[0]()  # 그래도 끝나지 않으면 그때 끝낸다
+    assert log == ["kill"]
+    window.deleteLater()
+
+
+def test_batch_cancel_while_waiting_asks_first_then_ends_the_tree(app, tmp_path, monkeypatch):
+    window = ui_batch.BatchDialog()
+    log = []
+    timers = []
+    monkeypatch.setattr(ui_batch.QTimer, "singleShot", lambda ms, fn: timers.append(fn))
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: log.append(args[0]))
+    window.process = Running(log)
+    window.stage, window.output, window.cancel_file = "batch", WAITING, str(tmp_path / "cancel")
+    window.cancel()
+    assert (tmp_path / "cancel").exists() and log == []
+    timers[0]()
+    assert log == ["taskkill", "kill"]
+    window.deleteLater()
+
+
+def test_stuck_file_is_released_only_when_the_user_says_it_was_not_accepted(app, tmp_path, monkeypatch):
+    window = ui_hometax.HometaxDialog("양도소득세")
+    filing = tmp_path / "a.01"
+    filing.write_bytes(b"01C116300")
+    window.path.setText(str(filing))
+    ran = []
+    monkeypatch.setattr(ui_hometax, "python_command", lambda: ["py"])
+    monkeypatch.setattr(stopping.subprocess, "run",
+                        lambda command, **kwargs: ran.append(command) or type("Done", (), {"stdout": "풀었습니다.\nRESULT {}\n"})())
+    for answer, expected in ((QMessageBox.StandardButton.No, 0), (QMessageBox.StandardButton.Yes, 1)):
+        monkeypatch.setattr(QMessageBox, "question", lambda *args, answer=answer: answer)
+        window.step = "신고"
+        window.cancelled = False
+        window.output = "NEEDS_CHECK 홈택스\nERROR 제출 단계에서 멈춰 제출 여부를 모릅니다.\n"
+        window.process_finished(1, None)
+        assert len(ran) == expected
+    assert ran[0][-3:] == ["hometax.conversion", "release", str(filing)]
+    window.deleteLater()
+
+
+def test_wetax_release_clears_a_stuck_record_and_lock_but_never_an_accepted_one(tmp_path):
+    filing = tmp_path / "가상.Y13"
+    filing.write_bytes(b"x")
+    sha = hashlib.sha256(b"x").hexdigest()
+    state_file = tmp_path / "chrome-session.json"
+    lock = tmp_path / "chrome-session.json.lock"
+    state_file.write_text(json.dumps({"status": "submitting", "history": {sha: {"status": "submitting"}}}), encoding="utf-8")
+    lock.write_text("")
+    wetax_conversion.release(filing, tmp_path)
+    assert sha not in json.loads(state_file.read_text(encoding="utf-8"))["history"] and not lock.exists()
+    state_file.write_text(json.dumps({"history": {sha: {"status": "submitted"}}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="풀지 않습니다"):
+        wetax_conversion.release(filing, tmp_path)
+    with pytest.raises(RuntimeError, match="풀 것이 없습니다"):
+        wetax_conversion.release(_other(tmp_path), tmp_path)
+
+
+def _other(tmp_path):
+    other = tmp_path / "다른.Y13"
+    other.write_bytes(b"y")
+    return other
+
+
+def test_wetax_uses_the_cancel_file_given_by_the_window(tmp_path, monkeypatch):
+    source = tmp_path / "가상.Y13"
+    source.write_bytes(b"\r\n".join(prefix.ljust(size, b" ") for prefix, size in (
+        (b"01C116300", 161), (b"02C116300", 962), (b"03C116300", 250),
+    )) + b"\r\n")
+    monkeypatch.setenv(checkpoint.CANCEL_ENV, str(tmp_path / "cancel"))
+    assert wetax_conversion.configuration("run", source, root=tmp_path)["cancel_file"] == str(tmp_path / "cancel")
+
+
+def test_batch_stops_before_the_next_filing_once_cancelled_and_marks_unknown(tmp_path, monkeypatch):
+    first, second = tmp_path / "a.01", tmp_path / "b.01"
+    first.write_bytes(b"01C116300" + b" " * 20)
+    second.write_bytes(b"01C116300" + b" " * 20)
+    cancel = tmp_path / "cancel"
+    monkeypatch.setenv(checkpoint.CANCEL_ENV, str(cancel))
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        cancel.touch()  # 첫 건을 기다리다 사용자가 취소했다
+        return 1, None, "취소했습니다. 제출 단계에서 멈춰 제출 여부를 모릅니다."
+
+    monkeypatch.setattr(batch, "_run", fake)
+    items = batch.run([first, second])
+    assert len(calls) == 1
+    assert [i.status for i in items] == ["unknown", "pending"]

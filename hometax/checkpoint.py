@@ -60,9 +60,41 @@ def locked():
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+CANCEL_ENV = "YANGDOSEOKSA_CANCEL_FILE"  # 신고 창이 이 파일을 만들면 「제출 대기」가 정상 종료 길(되돌림 포함)로 멈춘다
+NEEDS_CHECK = "NEEDS_CHECK"  # 화면이 「제출 여부 확인 필요」를 알아보는 표식(출력 줄 머리)
+NEEDS_CHECK_TEXT = ("이 파일은 제출 단계에서 멈춰 제출 여부를 모릅니다. 홈택스 「신고내역 조회」에서 접수됐는지 확인하세요. "
+                    "접수되지 않은 것을 확인했으면 신고 창에서 「확인 필요 풀기」를 고르거나 "
+                    "`py -m hometax.conversion release <신고파일>`로 풀고 다시 진행합니다. 자동 재제출하지 않습니다.")
+
+
+class NeedsCheck(RuntimeError):
+    """제출 단계에서 멈춰 제출 여부를 모른다. 사람이 홈택스에서 확인하고 풀어야 한다."""
+
+
+def cancel_requested() -> bool:
+    path = os.environ.get(CANCEL_ENV, "").strip()
+    return bool(path) and Path(path).exists()
+
+
 def assert_not_submitted(state: dict, sha256: str) -> None:
-    if state.get("history", {}).get(sha256, {}).get("status") in ("submitting", "submitted"):
-        raise RuntimeError("이 파일은 제출했거나 접수 여부가 불명확합니다. 홈택스 신고내역을 확인하세요. 자동 재제출하지 않습니다.")
+    status = state.get("history", {}).get(sha256, {}).get("status")
+    if status == "submitting":
+        raise NeedsCheck(NEEDS_CHECK_TEXT)
+    if status == "submitted":
+        raise RuntimeError("이 파일은 이미 접수됐습니다. 홈택스 신고내역을 확인하세요. 자동 재제출하지 않습니다.")
+
+
+def release(sha256: str) -> str:
+    """사용자가 홈택스에서 접수되지 않은 것을 확인한 뒤 고른 경우에만 부른다. submitting만 푼다(접수된 기록은 풀지 않는다)."""
+    with locked():
+        state = read()
+        status = state.get("history", {}).get(sha256, {}).get("status")
+        if status != "submitting":
+            raise RuntimeError("이 파일은 「제출 여부 확인 필요」 상태가 아닙니다. 풀 것이 없습니다." if status is None else
+                               "이 파일은 접수 기록이 있어 풀지 않습니다. 홈택스 신고내역을 확인하세요.")
+        state["history"].pop(sha256)
+        write(state)
+    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
 
 
 def remember(state: dict, sha256: str, row, page) -> None:

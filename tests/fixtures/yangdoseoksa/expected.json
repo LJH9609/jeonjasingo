@@ -1,0 +1,74 @@
+{
+ "one_house_high": {
+  "desc": "1세대1주택 고가주택, 지방소득세 Y13 포함",
+  "name": "시험-S5",
+  "rrn": "7503151334853",
+  "kind": "예정",
+  "tax_base": 57098000,
+  "computed_tax": 7943520,
+  "installment": 0,
+  "calc_tax_base": 57098000,
+  "calc_computed_tax": 7943520,
+  "y13_name": "시험-S5",
+  "local_tax_base": 57098000,
+  "local_computed_tax": 794352
+ },
+ "relief77": {
+  "desc": "조특법 77조 감면, 지방소득세 Y13 포함",
+  "name": "시험-S4",
+  "rrn": "7204041234563",
+  "kind": "예정",
+  "tax_base": 161795000,
+  "computed_tax": 41542100,
+  "installment": 0,
+  "calc_tax_base": 161795000,
+  "calc_computed_tax": 41542100,
+  "y13_name": "시험-S4",
+  "local_tax_base": 161795000,
+  "local_computed_tax": 4154210
+ },
+ "two_assets_same_day": {
+  "desc": "같은 날 자산 2건 묶음 예정신고",
+  "name": "가상고객2",
+  "rrn": "9001011000027",
+  "kind": "예정",
+  "tax_base": 199900000,
+  "computed_tax": 56022000,
+  "installment": 0,
+  "calc_tax_base": null,
+  "calc_computed_tax": null
+ },
+ "two_buyers_building": {
+  "desc": "일반건물, 양수인 2명, 경비 여러 줄",
+  "name": "가상고객4",
+  "rrn": "9001011000048",
+  "kind": "예정",
+  "tax_base": 169980000,
+  "computed_tax": 44652400,
+  "installment": 0,
+  "calc_tax_base": 169980000,
+  "calc_computed_tax": 44652400
+ },
+ "installment": {
+  "desc": "분납(한도까지), 단기 보유",
+  "name": "가상고객5",
+  "rrn": "9001011000053",
+  "kind": "예정",
+  "tax_base": 187500000,
+  "computed_tax": 93750000,
+  "installment": 46875000,
+  "calc_tax_base": 187500000,
+  "calc_computed_tax": 93750000
+ },
+ "final_2025": {
+  "desc": "확정신고(2025년 양도 1건)",
+  "name": "가상고객9",
+  "rrn": "9001011000095",
+  "kind": "확정",
+  "tax_base": 157100000,
+  "computed_tax": 39758000,
+  "installment": 0,
+  "calc_tax_base": null,
+  "calc_computed_tax": null
+ }
+}
