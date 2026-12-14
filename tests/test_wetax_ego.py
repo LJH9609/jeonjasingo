@@ -35,12 +35,15 @@ def test_ego_cannot_be_used_for_live_submission(tmp_path, monkeypatch):
 
 def test_chrome_command_uses_node_and_the_shared_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(ego.shutil, "which", lambda name: "C:/tools/node.exe")
+    monkeypatch.setattr(ego.wetax_browser, "resolve_python", lambda preferred=None: "C:/Python312/python.exe")
     runtime = tmp_path / "runtime" / "runtime.mjs"
     package = runtime.parent / "node_modules/playwright-core/package.json"
     package.parent.mkdir(parents=True)
     package.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(ego, "RUNTIME", runtime)
-    args = ego.command({"browser": "chrome", "action": "run"}, tmp_path)
+    args = ego.command({"browser": "chrome", "action": "run", "python_executable": "C:/Python314/python.exe"}, tmp_path)
     assert args[0] == "C:/tools/node.exe" and len(args) == 2
     entry = next(tmp_path.glob("*/entry.mjs")).read_text(encoding="utf-8")
     assert "chromeDriver" in entry and "await run(config" in entry
+    payload = json.loads(next(tmp_path.glob("*/input.json")).read_text(encoding="utf-8"))
+    assert payload["python_executable"] == "C:/Python312/python.exe"

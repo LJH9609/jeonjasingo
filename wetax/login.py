@@ -6,6 +6,9 @@
 
 인증서 비밀번호 거절 시 `report_login("cert", ok=False, reason="auth_rejected")`로 잠금을 공유하며,
 `AUTH_BLOCKED` 상태이면 시도하지 않고 종료 코드 4로 즉시 중단한다.
+
+Chrome은 디버그 포트 없이 Playwright `launch_persistent_context(channel="chrome", headless=False)`로
+직접 띄워 위택스 보안프로그램(CrossEX/KeySharp)과 정상 연동한다.
 """
 from __future__ import annotations
 
@@ -13,14 +16,19 @@ import base64
 import importlib.util
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
+
+from . import browser as wetax_browser
+from . import native_login
 
 CONSUMER = "전자신고"
 
@@ -31,21 +39,62 @@ EXIT_NEED_LOGIN = 3
 EXIT_AUTH_BLOCKED = 4
 
 STORE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "yangdoseoksa" / "wetax_credentials.json"
-PORT = 9334
 ENTROPY = b"yangdoseoksa-wetax"
+
+INSTALL_DIALOG_MESSAGE = (
+    "위택스 보안프로그램 설치 안내 알림이 떠서 자동 로그인을 멈췄습니다. "
+    "설치 페이지로 이동하지 않았습니다. 보안프로그램 설치 상태와 Chrome 「기기에 있는 앱」 권한을 확인하세요."
+)
+
+_INSTALL_DIALOG_PATTERNS: tuple[str, ...] = (
+    "설치페이지로이동",
+    "인증서프로그램설치",
+    "보안프로그램설치",
+    "프로그램설치페이지",
+    "설치가필요",
+    "설치후이용",
+    "설치하시기",
+    "보안모듈설치",
+    "미설치",
+)
 
 _CERT_REJECTED_PATTERNS: tuple[str, ...] = (
     "비밀번호가 틀",
-    "비밀번호 오류",
-    "일치하지 않",
-    "암호가 틀",
-    "암호 오류",
+    "비밀번호가 일치하지",
+    "비밀번호가 올바르지",
     "비밀번호가 잘못",
     "비밀번호를 잘못",
+    "비밀번호가 맞지 않",
+    "비밀번호 불일치",
+    "틀린 비밀번호",
+    "잘못된 비밀번호",
+    "올바르지 않은 비밀번호",
+    "일치하지 않",
+    "암호가 틀",
+    "암호가 일치하지",
+    "암호가 올바르지",
+    "암호가 잘못",
+    "암호를 잘못",
+    "암호가 맞지 않",
+    "암호 불일치",
+    "틀린 암호",
+    "잘못된 암호",
+    "올바르지 않은 암호",
     "인증서 로그인에 실패",
 )
 
+# "비밀번호 오류 시 인증서가 잠깁니다" 같은 조건 안내 문구는 제외하고 실제 오류 통지만 잡는다.
+_CERT_ERROR_NOTICE_PATTERN = re.compile(r"(?:비밀번호|암호)\s*오류(?!\s*시)")
+
 _T = TypeVar("_T")
+
+
+class WetaxLoginError(RuntimeError):
+    """위택스 로그인 과정에서 사용자에게 안전하게 알릴 한국어 오류(비밀 원문 미포함)."""
+
+
+class InstallDialogError(WetaxLoginError):
+    """위택스 보안프로그램 설치 안내 알림이 떴을 때 발생한다(비밀번호 거절 아님)."""
 
 
 class NeedLoginError(RuntimeError):
@@ -167,7 +216,28 @@ def _is_auth_rejected_message(text: str) -> bool:
     if not text:
         return False
     normalized = " ".join(str(text).split())
-    return any(message in normalized for message in _CERT_REJECTED_PATTERNS)
+    if not normalized:
+        return False
+    if any(message in normalized for message in _CERT_REJECTED_PATTERNS):
+        return True
+    return bool(_CERT_ERROR_NOTICE_PATTERN.search(normalized))
+
+
+def is_install_dialog_message(text: str) -> bool:
+    """보안프로그램 설치 안내·설치 페이지 이동 알림인지 판별한다."""
+    if not text:
+        return False
+    compact = "".join(str(text).split())
+    return any(pattern in compact for pattern in _INSTALL_DIALOG_PATTERNS)
+
+
+def classify_dialog(text: str) -> Literal["install", "rejected", "notice"]:
+    """위택스 JS 대화상자 문구를 설치 안내('install')·암호 거절('rejected')·일반 안내('notice')로 구분한다."""
+    if is_install_dialog_message(text):
+        return "install"
+    if _is_auth_rejected_message(text):
+        return "rejected"
+    return "notice"
 
 
 @dataclass(frozen=True)
@@ -333,6 +403,25 @@ def is_logged_in(page) -> bool:
     return page.get_by_text("로그아웃", exact=True).filter(visible=True).count() > 0
 
 
+def _close_popups(page) -> None:
+    """'오늘 하루 그만보기'·'닫기' 류 안내 팝업을 가볍게 정리한다."""
+    evaluate = getattr(page, "evaluate", None)
+    if not callable(evaluate):
+        return
+    try:
+        evaluate(r"""() => {
+            const re = /오늘\s*하루\s*그만\s*보기/;
+            for (const el of document.querySelectorAll('label, span, a, button')) {
+                if (re.test(el.textContent || '') && el.offsetParent !== null) el.click();
+            }
+            for (const el of document.querySelectorAll('a, button')) {
+                if (/^\s*닫기\s*$/.test(el.textContent || '') && el.offsetParent !== null) el.click();
+            }
+        }""")
+    except Exception:
+        pass
+
+
 def _cert_frame(page):
     # 2026-10-23 위택스 공개 로그인 화면·KeySharpBiz HTML 구성에서 확인한 프레임이다.
     frame = page.frame(name="cxsignIfr")
@@ -344,7 +433,7 @@ def enter_certificate(frame, secret: LoginSecret) -> None:
     if secret.certificate_name:
         candidates = rows.filter(has_text=secret.certificate_name)
         if candidates.count() != 1:
-            raise RuntimeError("설정한 인증서를 한 개로 식별하지 못했습니다. 자동 로그인 설정의 인증서 이름을 확인하세요.")
+            raise WetaxLoginError("설정한 인증서를 한 개로 식별하지 못했습니다. 자동 로그인 설정의 인증서 이름을 확인하세요.")
         candidates.first.click()
     else:
         total = rows.count()
@@ -353,11 +442,11 @@ def enter_certificate(frame, secret: LoginSecret) -> None:
         elif secret.cert_index is not None and 1 <= secret.cert_index <= total:
             rows.nth(secret.cert_index - 1).click()
         else:
-            raise RuntimeError("설정한 인증서를 한 개로 식별하지 못했습니다. 자동 로그인 설정의 인증서 이름을 확인하세요.")
+            raise WetaxLoginError("설정한 인증서를 한 개로 식별하지 못했습니다. 자동 로그인 설정의 인증서 이름을 확인하세요.")
     field_el = frame.locator("#certpwd:visible")
     confirm = frame.locator(".password_area .btn_area a.btn_org:visible")
     if field_el.count() != 1 or confirm.count() != 1:
-        raise RuntimeError("위택스 인증서 입력 화면이 달라졌습니다. 자동 입력을 멈춥니다.")
+        raise WetaxLoginError("위택스 인증서 입력 화면이 달라졌습니다. 자동 입력을 멈춥니다.")
     field_el.click()
     secret.use_password(lambda pw: field_el.press_sequentially(pw, delay=40))
     confirm.click()
@@ -366,49 +455,83 @@ def enter_certificate(frame, secret: LoginSecret) -> None:
 def login_page(page, secret: LoginSecret, timeout: float = 60) -> None:
     if is_logged_in(page):
         return
-    page.goto("https://www.wetax.go.kr/login.do")
+    page.goto(wetax_browser.WETAX_LOGIN_URL)
+    _close_popups(page)
     if is_logged_in(page):
         return
-    alerts: list[str] = []
 
-    def unexpected_dialog(dialog):
+    install_alerts: list[str] = []
+    rejected_alerts: list[str] = []
+    post_sign_alerts: list[str] = []
+    signing = False
+    signed = False
+    native_baseline: dict[str, Any] | None = None
+
+    def handle_dialog(dialog):
         raw_msg = getattr(dialog, "message", "")
         if callable(raw_msg):
             raw_msg = raw_msg()
-        alerts.append(_mask_text(str(raw_msg or "")))
-        dialog.dismiss()  # 알 수 없는 인증 확인을 승인하거나 비밀번호를 재입력하지 않는다.
+        msg = _mask_text(str(raw_msg or ""))
+        kind = classify_dialog(msg)
+        if kind == "install":
+            install_alerts.append(msg)
+            dialog.dismiss()
+            return
+        if kind == "rejected":
+            rejected_alerts.append(msg)
+            dialog.dismiss()
+            return
+        if not signing and not signed:
+            accept = getattr(dialog, "accept", None)
+            if callable(accept):
+                accept()
+            else:
+                dialog.dismiss()
+            return
+        post_sign_alerts.append(msg)
+        dialog.dismiss()  # 서명 중·직후 알 수 없는 인증 확인은 승인하거나 재시도하지 않는다.
 
-    page.on("dialog", unexpected_dialog)
+    page.on("dialog", handle_dialog)
     try:
         buttons = page.locator("#btnCertLogin:visible, #btnBzCertLogin:visible")
         if buttons.count() != 1:
-            raise RuntimeError("위택스 공동인증서 로그인 버튼을 한 개로 확인하지 못했습니다.")
+            raise WetaxLoginError("위택스 공동인증서 로그인 버튼을 한 개로 확인하지 못했습니다.")
         buttons.first.click()
         deadline = time.monotonic() + timeout
-        signed = False
         while time.monotonic() < deadline:
-            if alerts:
-                if signed and any(_is_auth_rejected_message(msg) for msg in alerts):
+            if install_alerts:
+                raise InstallDialogError(INSTALL_DIALOG_MESSAGE)
+            if rejected_alerts:
+                if signed:
                     report_login(ok=False, reason="auth_rejected", vault=secret.vault)
                     raise AuthRejectedError(
                         "인증서 비밀번호 오류 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다."
                     )
-                raise RuntimeError("인증 중 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.")
+                raise WetaxLoginError("인증 중 비밀번호 오류 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요.")
+            if post_sign_alerts:
+                raise WetaxLoginError("인증 중 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.")
             if is_logged_in(page):
                 if signed:
                     report_login(ok=True, vault=secret.vault)
                 return
+            if signed and native_baseline is not None:
+                rejection = native_login.find_rejection_window(native_baseline, _is_auth_rejected_message)
+                if rejection:
+                    report_login(ok=False, reason="auth_rejected", vault=secret.vault)
+                    raise AuthRejectedError(
+                        "인증서 비밀번호가 거절되어 자동 로그인을 멈췄습니다. 비밀번호를 재시도하지 않습니다."
+                    )
             if not signed:
-                from . import native_login
-
                 hwnd = native_login.find_window()
                 if hwnd is not None:
-                    native_login.enter(hwnd, secret)
+                    signing = True
+                    native_baseline = native_login.enter(hwnd, secret)
                     signed = True
                     continue
             frame = _cert_frame(page)
             if frame is not None:
                 if not signed:
+                    signing = True
                     enter_certificate(frame, secret)
                     signed = True
                 else:
@@ -419,9 +542,127 @@ def login_page(page, secret: LoginSecret, timeout: float = 60) -> None:
                             "인증서 비밀번호 오류 안내가 보여 멈췄습니다. 자동 재시도하지 않습니다."
                         )
             time.sleep(0.25)
-        raise TimeoutError("위택스 자동 로그인 완료를 확인하지 못했습니다. 보안프로그램·인증서 선택·추가 인증을 Chrome에서 확인하세요.")
+        raise WetaxLoginError("위택스 자동 로그인 완료를 확인하지 못했습니다. 보안프로그램·인증서 선택·추가 인증을 Chrome에서 확인하세요.")
     finally:
-        page.remove_listener("dialog", unexpected_dialog)
+        page.remove_listener("dialog", handle_dialog)
+
+
+def _start_command_reader(stream: Any) -> queue.Queue[str | None]:
+    commands: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            for line in stream:
+                commands.put(line.strip().upper())
+        except Exception:
+            pass
+        finally:
+            commands.put(None)
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    return commands
+
+
+def run_native_sign(
+    secret: LoginSecret,
+    *,
+    timeout: float = 30.0,
+    watch_timeout: float = 90.0,
+    stdin: Any = None,
+    stdout: Any = None,
+    poll_interval: float = 0.2,
+) -> int:
+    """Node(`wetax/chrome.mjs`)가 띄운 Chrome의 네이티브 인증서 창을 stdin/stdout 프로토콜로 처리한다.
+
+    프로토콜:
+    - Python → stdout: `READY` (금고·의존성 확인 완료, `#btnCertLogin` 클릭 가능)
+    - Node   → stdin : `SIGN` (클릭 완료, 창 대기 시작) 또는 `ABORT`
+    - Python → stdout: `SIGNED` (암호 입력 및 확인 완료, 거절 알림 감시 중)
+    - Node   → stdin : `OK` (로그인 완료 보고) / `REJECTED` (JS 거절 알림 보고) / `ABORT`
+    """
+    in_stream = stdin if stdin is not None else sys.stdin
+    out_stream = stdout if stdout is not None else sys.stdout
+    native_login.ensure_available()
+
+    commands = _start_command_reader(in_stream)
+    print("READY", file=out_stream, flush=True)
+
+    # Node가 #btnCertLogin 클릭 직후 보내는 SIGN(또는 ABORT/EOF)을 기다린다.
+    try:
+        cmd = commands.get(timeout=max(timeout, 30.0))
+    except queue.Empty:
+        return EXIT_OK
+    if cmd != "SIGN":
+        return EXIT_OK
+
+    # 1) "전자 서명 작성" 창을 기다린다(중간에 ABORT/EOF가 오면 즉시 종료).
+    deadline = time.monotonic() + timeout
+    hwnd: int | None = None
+    deferred_events: list[str] = []
+    eof_seen = False
+    while time.monotonic() < deadline:
+        try:
+            next_cmd = commands.get_nowait()
+        except queue.Empty:
+            next_cmd = ""
+        if next_cmd == "ABORT":
+            return EXIT_OK
+        if next_cmd is None:
+            eof_seen = True
+            if not deferred_events:
+                return EXIT_OK
+        elif next_cmd:
+            deferred_events.append(next_cmd)
+        hwnd = native_login.find_window()
+        if hwnd is not None:
+            break
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+
+    if hwnd is None:
+        raise WetaxLoginError(
+            "인증서 창(전자 서명 작성)이 나타나지 않았습니다. "
+            "위택스 보안프로그램 설치 상태와 Chrome 「기기에 있는 앱」 권한을 확인하세요."
+        )
+
+    baseline = native_login.enter(hwnd, secret)
+    print("SIGNED", file=out_stream, flush=True)
+
+    # 2) 로그인 완료(OK) 또는 JS/네이티브 거절 알림을 감시한다.
+    watch_deadline = time.monotonic() + watch_timeout
+    while time.monotonic() < watch_deadline:
+        rejection = native_login.find_rejection_window(baseline, _is_auth_rejected_message)
+        if rejection:
+            report_login(ok=False, reason="auth_rejected", vault=secret.vault)
+            raise AuthRejectedError(
+                "인증서 비밀번호가 거절되어 자동 로그인을 멈췄습니다. 비밀번호를 재시도하지 않습니다."
+            )
+
+        event: str | None
+        if deferred_events:
+            event = deferred_events.pop(0)
+        elif eof_seen:
+            event = None
+        else:
+            try:
+                event = commands.get_nowait()
+            except queue.Empty:
+                event = ""
+        if event == "OK":
+            report_login(ok=True, vault=secret.vault)
+            print('RESULT {"logged_in":true}', file=out_stream, flush=True)
+            return EXIT_OK
+        if event == "REJECTED":
+            report_login(ok=False, reason="auth_rejected", vault=secret.vault)
+            raise AuthRejectedError(
+                "인증서 비밀번호 오류 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다."
+            )
+        if event is None or event == "ABORT":
+            return EXIT_OK
+
+        time.sleep(min(poll_interval, max(0.0, watch_deadline - time.monotonic())))
+
+    return EXIT_OK
 
 
 def main(argv: list[str]) -> int:
@@ -436,19 +677,25 @@ def main(argv: list[str]) -> int:
             save(payload.get("certificate_name", ""), payload["password"])
             print('RESULT {"saved":true}')
             return EXIT_OK
-        if argv == ["login"]:
-            # AUTH_BLOCKED 또는 NEED_LOGIN이면 Chrome에 붙기 전에 즉시 차단한다.
+        if argv and argv[0] == "native-sign":
+            timeout = 30.0
+            if len(argv) == 3 and argv[1] == "--timeout":
+                timeout = float(argv[2])
+            elif len(argv) != 1:
+                raise ValueError("사용법: py -m wetax.login native-sign [--timeout 초]")
+            # AUTH_BLOCKED 또는 NEED_LOGIN이면 재실행·창 탐색 전에 즉시 차단한다.
             secret = load()
-            from playwright.sync_api import sync_playwright
-
-            with sync_playwright() as playwright:
-                from hometax.browser import connect_chrome
-
-                browser = connect_chrome(playwright, PORT, "https://www.wetax.go.kr/login.do", "위택스")
-                pages = [page for page in browser.contexts[0].pages if page.url.startswith("https://www.wetax.go.kr/")]
-                if not pages:
-                    raise RuntimeError("위택스 전용 Chrome 창을 먼저 여세요.")
-                page = pages[-1]
+            reexec_code = wetax_browser.reexec_if_needed("wetax.login", argv, require_playwright=False)
+            if reexec_code is not None:
+                return reexec_code
+            return run_native_sign(secret, timeout=timeout)
+        if argv == ["login"]:
+            # AUTH_BLOCKED 또는 NEED_LOGIN이면 Chrome을 띄우기 전에 즉시 차단한다.
+            secret = load()
+            reexec_code = wetax_browser.reexec_if_needed("wetax.login", argv, require_playwright=True)
+            if reexec_code is not None:
+                return reexec_code
+            with wetax_browser.wetax_page() as page:
                 if not is_logged_in(page):
                     login_page(page, secret)
             print('RESULT {"logged_in":true}')
@@ -462,6 +709,9 @@ def main(argv: list[str]) -> int:
         print(f"AUTH_BLOCKED {exc.item_ref}")
         print(f"ERROR {_mask_text(str(exc))}")
         return EXIT_AUTH_BLOCKED
+    except (WetaxLoginError, native_login.CertDialogError) as exc:
+        print(f"ERROR {_mask_text(str(exc))}")
+        return EXIT_ERROR
     except Exception:
         # 암호화/파싱/외부 모듈 오류에도 입력값이나 비밀번호를 로그에 내지 않는다.
         print("ERROR 위택스 자동 로그인 또는 설정에 실패했습니다. 로컬 설정과 Chrome 인증 안내를 확인하세요.")

@@ -19,9 +19,10 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import browser as wetax_browser
+from . import login as wetax_login
 from .conversion import work_dir
 from .filing import check_file
-from .login import PORT
 
 HISTORY_URL = "https://www.wetax.go.kr/etr/lit/b0703/B070302M01.do"
 _REFETCH = """async ([url, type, body]) => {
@@ -119,19 +120,15 @@ def _slip_pdf(page, report_id: str) -> bytes:
 
 def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float = 60) -> Path:
     """가상계좌가 찍힌 납부서를 받아 이름을 바꾼다. wait_minutes 안에 찍히지 않으면 NotReady."""
-    from playwright.sync_api import sync_playwright
-
     source = check_file(filing)
     row = submitted_row(source.sha256)
     deadline = time.monotonic() + wait_minutes * 60
-    with sync_playwright() as playwright:
-        from hometax.browser import connect_chrome
-
-        browser = connect_chrome(playwright, PORT, "https://www.wetax.go.kr/login.do", "위택스")
-        pages = browser.contexts[0].pages if browser.contexts else []
-        page = next((p for p in pages if p.url.startswith("https://www.wetax.go.kr/")), None)
-        if page is None:
-            raise RuntimeError("위택스 전용 Chrome에 위택스 탭이 없습니다. 위택스에 로그인한 뒤 다시 실행하세요.")
+    with wetax_browser.wetax_page() as page:
+        page.goto(HISTORY_URL)
+        page.wait_for_load_state()
+        if not wetax_login.is_logged_in(page):
+            secret = wetax_login.load()
+            wetax_login.login_page(page, secret)
         while True:
             pdf = _slip_pdf(page, _report_id(page, _history_row(page, row)))
             if has_virtual_account(pdf):
@@ -151,6 +148,7 @@ def fetch(filing: Path, out_dir: Path, wait_minutes: float = 15, interval: float
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
+    raw_argv = list(argv)
     wait = 15.0
     if "--wait" in argv:
         index = argv.index("--wait")
@@ -159,15 +157,28 @@ def main(argv: list[str]) -> int:
     if len(argv) not in (1, 2):
         print(__doc__)
         return 2
+    reexec_code = wetax_browser.reexec_if_needed(
+        "wetax.slip", raw_argv, require_playwright=True, extra_modules=("pypdf",)
+    )
+    if reexec_code is not None:
+        return reexec_code
     filing = Path(argv[0])
     try:
         saved = fetch(filing, Path(argv[1]) if len(argv) == 2 else filing.parent, wait)
+    except wetax_login.NeedLoginError as exc:
+        print(f"NEED_LOGIN {exc.item_ref}")
+        print(f"ERROR {wetax_login._mask_text(str(exc))}")
+        return wetax_login.EXIT_NEED_LOGIN
+    except (wetax_login.AuthBlockedCredentialError, wetax_login.AuthRejectedError) as exc:
+        print(f"AUTH_BLOCKED {exc.item_ref}")
+        print(f"ERROR {wetax_login._mask_text(str(exc))}")
+        return wetax_login.EXIT_AUTH_BLOCKED
     except NotReady as exc:
         print(f"ERROR {exc}")
         print("RESULT " + json.dumps({"status": "not_ready"}, ensure_ascii=False))
         return 1
     except Exception as exc:
-        print(f"ERROR {exc}")
+        print(f"ERROR {wetax_login._mask_text(str(exc))}")
         return 1
     from hometax.batch import taxpayer_name
     from hometax.receipt_name import rename_hint, rename_outputs

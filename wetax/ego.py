@@ -6,6 +6,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from . import browser as wetax_browser
+
 
 RUNTIME = Path(__file__).with_name("runtime.mjs")
 
@@ -20,10 +22,13 @@ def command(config: dict, work_dir: Path) -> list[str]:
         raise RuntimeError("Chrome 실행용 Node.js 또는 검증용 Ego Lite를 찾지 못했습니다.")
     if backend == "chrome" and not (RUNTIME.parent / "node_modules/playwright-core/package.json").is_file():
         raise RuntimeError("Chrome 실행 의존성이 없습니다. npm ci --prefix wetax 를 실행하세요.")
+    payload = dict(config)
+    if backend == "chrome":
+        payload["python_executable"] = wetax_browser.resolve_python(payload.get("python_executable"))
     work_dir.mkdir(parents=True, exist_ok=True)
     round_dir = Path(tempfile.mkdtemp(prefix="round-", dir=work_dir))
     config_path = round_dir / "input.json"
-    config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    config_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     entry = round_dir / "entry.mjs"
     entry.write_text(
         'const fs = await import("node:fs/promises");\n'
