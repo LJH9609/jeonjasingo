@@ -1,149 +1,304 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createServer } from "node:net";
-import { createHash } from "node:crypto";
-import { ChromePage, chromeDriver, connectWithRecovery, responds, STUCK_MESSAGE } from "../wetax/chrome.mjs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ChromePage,
+  chromeDriver,
+  classifyLoginDialog,
+  HEADLESS_BLOCKED_MESSAGE,
+  INSTALL_DIALOG_MESSAGE,
+  launchOptions,
+  PROFILE_LOCKED_MESSAGE,
+} from "../wetax/chrome.mjs";
 
-test("Chrome 어댑터는 공유 엔진의 파일 입력을 그대로 연결한다",async()=>{
-  const raw=new EventEmitter();
-  const seen=[];
-  raw.locator=selector=>({setInputFiles:async files=>seen.push([selector,files])});
-  raw.url=()=>"https://www.wetax.go.kr/";
-  const page=new ChromePage(raw);
-  await page.setInputFiles("input[type=file]",["C:/가상.Y13"]);
-  assert.deepEqual(seen,[["input[type=file]",["C:/가상.Y13"]]]);
-  assert.equal(page.url(),"https://www.wetax.go.kr/");
+test("Chrome 어댑터는 공유 엔진의 파일 입력을 그대로 연결한다", async () => {
+  const raw = new EventEmitter();
+  const seen = [];
+  raw.locator = selector => ({ setInputFiles: async files => seen.push([selector, files]) });
+  raw.url = () => "https://www.wetax.go.kr/";
+  const page = new ChromePage(raw);
+  await page.setInputFiles("input[type=file]", ["C:/가상.Y13"]);
+  assert.deepEqual(seen, [["input[type=file]", ["C:/가상.Y13"]]]);
+  assert.equal(page.url(), "https://www.wetax.go.kr/");
 });
 
-test("Chrome 제출 확인창을 자동 승인하지 않고 공유 엔진의 확인을 기다린다",async()=>{
-  const raw=new EventEmitter();
+test("Chrome 제출 확인창을 자동 승인하지 않고 공유 엔진의 확인을 기다린다", async () => {
+  const raw = new EventEmitter();
   let complete;
-  let accepted=false;
-  raw.locator=()=>({click:()=>new Promise(resolve=>{
-    complete=resolve;
-    queueMicrotask(()=>raw.emit("dialog",{
-      type:()=>"confirm",message:()=>"제출하시겠습니까?",
-      accept:async()=>{accepted=true;complete();},
-    }));
-  })});
-  const page=new ChromePage(raw);
-  const receipt=await page.click("#btnSend");
-  assert.equal(accepted,false);
-  assert.equal(receipt.dialog.message,"제출하시겠습니까?");
-  assert.equal((await page.info()).dialog.type,"confirm");
-  await page.acceptDialog();
-  assert.equal(accepted,true);
-  assert.equal((await page.info()).dialog,null);
-});
-
-test("Chrome 일반 버튼은 새 확인창이 없어도 끝나고 임시 리스너를 남기지 않는다",async()=>{
-  const raw=new EventEmitter();
-  raw.locator=()=>({click:async()=>{}});
-  const page=new ChromePage(raw);
-  assert.deepEqual(await page.click('text="다음"'),{});
-  assert.equal(raw.listenerCount("dialog"),1);
-});
-
-test("미검증 헤드리스 실행은 Chrome 연결 전에 차단한다",async()=>{
-  await assert.rejects(()=>chromeDriver.connect({headless:true}),/헤드리스 실행을 허용하지 않습니다/);
-});
-
-function timeoutError() { const err=new Error("Timeout exceeded"); err.name="TimeoutError"; return err; }
-
-function fakeTabs(responsive, targets=[{id:"old",title:"",url:"https://www.wetax.go.kr/login.do",webSocketDebuggerUrl:"ws://x/old"}]) {
-  const seen={opened:[],closed:[]};
-  return {seen,tools:{
-    targets:async()=>targets,
-    open:async url=>{seen.opened.push(url);return {id:"new",webSocketDebuggerUrl:"ws://x/new"};},
-    close:async id=>{seen.closed.push(id);},
-    responds:async url=>responsive.has(url),
-  }};
-}
-
-test("정상 연결이면 탭을 건드리지 않는다",async()=>{
-  const {seen,tools}=fakeTabs(new Set());
-  const waits=[];
-  assert.equal(await connectWithRecovery(async ms=>{waits.push(ms);return "browser";},tools),"browser");
-  assert.deepEqual(waits,[25000]);
-  assert.deepEqual(seen,{opened:[],closed:[]});
-});
-
-test("응답 없는 탭은 위택스 새 탭으로 바꾸고 다시 붙는다",async()=>{
-  const {seen,tools}=fakeTabs(new Set(["ws://x/new"]));
-  const waits=[];
-  const browser=await connectWithRecovery(async ms=>{waits.push(ms);if(waits.length===1)throw timeoutError();return "browser";},tools,50);
-  assert.equal(browser,"browser");
-  assert.deepEqual(waits,[25000,60000]);
-  assert.deepEqual(seen,{opened:["https://www.wetax.go.kr/login.do"],closed:["old"]});
-});
-
-test("새 탭도 응답하지 않으면 안내·권한 창을 확인하라는 오류로 끝난다",async()=>{
-  const {seen,tools}=fakeTabs(new Set());
-  await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),
-    err=>err.message===STUCK_MESSAGE&&/안내·권한 창/.test(err.message));
-  assert.deepEqual(seen.closed,["new"]);
-});
-
-test("확인 창이 떠 있거나 늦게 답하는 화면 탭(제목 있음)은 닫지 않고 안내 오류로 끝난다",async()=>{
-  const {seen,tools}=fakeTabs(new Set(["ws://x/new"]),[
-    {id:"blank",title:"",url:"about:blank",webSocketDebuggerUrl:"ws://x/blank"},
-    {id:"confirm",title:"위택스",url:"https://www.wetax.go.kr/etr/lit/b0702/B070202M12.do",webSocketDebuggerUrl:"ws://x/confirm"},
-  ]);
-  await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),
-    err=>err.message===STUCK_MESSAGE&&/확인 창/.test(err.message)&&/PC가 바쁘면/.test(err.message));
-  assert.deepEqual(seen,{opened:[],closed:[]});
-});
-
-test("멈춘 빈 탭은 계산에 답해도 바꾼다",async()=>{
-  const {seen,tools}=fakeTabs(new Set(["ws://x/old","ws://x/new"]));
-  const waits=[];
-  await connectWithRecovery(async ms=>{waits.push(ms);if(waits.length===1)throw timeoutError();return "browser";},tools,50);
-  assert.deepEqual(seen,{opened:["https://www.wetax.go.kr/login.do"],closed:["old"]});
-});
-
-test("탭이 모두 답하는데 연결이 안 되면 PC가 바쁠 수 있다고 알린다",async()=>{
-  const {seen,tools}=fakeTabs(new Set(["ws://x/old"]),[{id:"old",title:"위택스",url:"https://www.wetax.go.kr/",webSocketDebuggerUrl:"ws://x/old"}]);
-  await assert.rejects(()=>connectWithRecovery(async()=>{throw timeoutError();},tools,50),/PC가 바쁘면 잠시 뒤 다시 실행/);
-  assert.deepEqual(seen,{opened:[],closed:[]});
-});
-
-test("시간 초과가 아닌 연결 오류는 그대로 올린다",async()=>{
-  const {seen,tools}=fakeTabs(new Set());
-  await assert.rejects(()=>connectWithRecovery(async()=>{throw new Error("ECONNREFUSED");},tools),/ECONNREFUSED/);
-  assert.deepEqual(seen.opened,[]);
-});
-
-function fakeDevtoolsTab(answer) {
-  // 웹소켓 손잡기만 하고, answer면 id 1에 답하는 가짜 devtools 탭.
-  const sockets=[];
-  const server=createServer(socket=>{
-    sockets.push(socket);
-    let handshaken=false;
-    socket.on("data",data=>{
-      if (!handshaken) {
-        const key=/Sec-WebSocket-Key: (.+)\r\n/i.exec(data.toString())[1].trim();
-        const accept=createHash("sha1").update(key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-        socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-        handshaken=true;
-        return;
-      }
-      if (!answer) return;
-      const payload=Buffer.from(JSON.stringify({id:1,result:{}}));
-      socket.write(Buffer.concat([Buffer.from([0x81,payload.length]),payload]));
-    });
+  let accepted = false;
+  raw.locator = () => ({
+    click: () => new Promise(resolve => {
+      complete = resolve;
+      queueMicrotask(() => raw.emit("dialog", {
+        type: () => "confirm",
+        message: () => "제출하시겠습니까?",
+        accept: async () => { accepted = true; complete(); },
+      }));
+    }),
   });
-  return new Promise(resolve=>server.listen(0,"127.0.0.1",()=>resolve({
-    url:`ws://127.0.0.1:${server.address().port}/devtools/page/X`,
-    close:()=>{sockets.forEach(s=>s.destroy());server.close();},
-  })));
+  const page = new ChromePage(raw);
+  const receipt = await page.click("#btnSend");
+  assert.equal(accepted, false);
+  assert.equal(receipt.dialog.message, "제출하시겠습니까?");
+  assert.equal((await page.info()).dialog.type, "confirm");
+  await page.acceptDialog();
+  assert.equal(accepted, true);
+  assert.equal((await page.info()).dialog, null);
+});
+
+test("Chrome 일반 버튼은 새 확인창이 없어도 끝나고 임시 리스너를 남기지 않는다", async () => {
+  const raw = new EventEmitter();
+  raw.locator = () => ({ click: async () => {} });
+  const page = new ChromePage(raw);
+  assert.deepEqual(await page.click('text="다음"'), {});
+  assert.equal(raw.listenerCount("dialog"), 1);
+});
+
+test("미검증 헤드리스 실행은 Chrome 연결 전에 차단한다", async () => {
+  await assert.rejects(() => chromeDriver.connect({ headless: true }), new RegExp(HEADLESS_BLOCKED_MESSAGE));
+});
+
+test("Playwright persistent context 실행 옵션은 디버그 포트 없이 channel=chrome 화면 모드를 쓴다", () => {
+  const opts = launchOptions();
+  assert.equal(opts.channel, "chrome");
+  assert.equal(opts.headless, false);
+  assert.equal(opts.viewport, null);
+  assert.ok(!opts.args.some(arg => arg.includes("--remote-debugging-port")));
+});
+
+test("connect는 디버그 포트 없이 launchPersistentContext로 전용 프로필을 열고 close로 정리한다", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "wetax-chrome-test-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const profile = join(dir, "wetax-chrome");
+  const seen = { calls: [], closed: 0 };
+  const rawPage = new EventEmitter();
+  rawPage.url = () => "about:blank";
+  const fakeContext = new EventEmitter();
+  fakeContext.pages = () => [rawPage];
+  fakeContext.close = async () => { seen.closed += 1; fakeContext.emit("close"); };
+  const fakeChromium = {
+    async launchPersistentContext(userDataDir, options) {
+      seen.calls.push({ userDataDir, options });
+      return fakeContext;
+    },
+  };
+  const task = await chromeDriver.connect({ action: "run", profile_dir: profile }, null, { chromium: fakeChromium });
+  assert.equal(task.spaceId, "chrome:persistent");
+  assert.equal(seen.calls.length, 1);
+  assert.equal(seen.calls[0].userDataDir, profile);
+  assert.equal(seen.calls[0].options.channel, "chrome");
+  assert.equal(seen.calls[0].options.headless, false);
+  assert.ok(!seen.calls[0].options.args.some(arg => arg.includes("remote-debugging-port")));
+  await task.handOff("done");
+  assert.equal(seen.closed, 0);
+  await task.close();
+  await task.close();
+  assert.equal(seen.closed, 1);
+});
+
+test("전용 프로필이 이미 사용 중이면 알기 쉬운 한국어 안내 오류를 낸다", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "wetax-chrome-lock-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const fakeChromium = {
+    async launchPersistentContext() {
+      throw new Error("Failed to create a ProcessSingleton for your profile directory");
+    },
+  };
+  await assert.rejects(
+    () => chromeDriver.connect({ action: "run", profile_dir: join(dir, "wetax-chrome") }, null, { chromium: fakeChromium }),
+    err => err.message === PROFILE_LOCKED_MESSAGE,
+  );
+});
+
+test("open 동작의 handOff는 창이 닫히거나 취소 파일이 생길 때까지 기다린다", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "wetax-chrome-open-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const cancelFile = join(dir, "cancel");
+  const rawPage = new EventEmitter();
+  rawPage.url = () => "about:blank";
+  const fakeContext = new EventEmitter();
+  fakeContext.pages = () => [rawPage];
+  fakeContext.close = async () => { fakeContext.emit("close"); };
+  const task = await chromeDriver.connect(
+    { action: "open", profile_dir: join(dir, "wetax-chrome"), cancel_file: cancelFile },
+    null,
+    { chromium: { launchPersistentContext: async () => fakeContext }, pollMs: 10 },
+  );
+  setTimeout(() => { writeFile(cancelFile, ""); }, 25);
+  await task.handOff("login");
+  await task.close();
+});
+
+test("로그인 대화상자 분류: 설치 안내·비밀번호 거절·일반 안내를 구분한다", () => {
+  assert.equal(classifyLoginDialog("안전한 홈페이지 사용을 위해 인증서 프로그램 설치페이지로 이동합니다."), "install");
+  assert.equal(classifyLoginDialog("보안프로그램 설치가 필요합니다."), "install");
+  assert.equal(classifyLoginDialog("인증서 비밀번호가 틀렸습니다. (1/5)"), "rejected");
+  assert.equal(classifyLoginDialog("비밀번호 오류입니다."), "rejected");
+  assert.equal(classifyLoginDialog("비밀번호 오류 시 인증서가 잠깁니다."), "notice");
+  assert.equal(classifyLoginDialog("키보드보안 프로그램 미사용으로 진행합니다."), "notice");
+});
+
+function createFakeHelper(behavior) {
+  const sent = [];
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = {
+    write(chunk) {
+      const cmd = String(chunk).trim();
+      sent.push(cmd);
+      behavior.onCommand?.(cmd, child);
+    },
+    end() {},
+  };
+  child.kill = () => {};
+  const spawn = () => {
+    setTimeout(() => behavior.onStart?.(child), 5);
+    return child;
+  };
+  return { spawn, sent };
 }
 
-test("응답하는 탭과 답이 없는 탭을 가려낸다",async()=>{
-  const good=await fakeDevtoolsTab(true);
-  const silent=await fakeDevtoolsTab(false);
-  try {
-    assert.equal(await responds(good.url,3000),true);
-    assert.equal(await responds(silent.url,300),false);
-  } finally { good.close(); silent.close(); }
+function createFakeLoginPage(state) {
+  const raw = new EventEmitter();
+  raw.url = () => state.url;
+  raw.goto = async url => { state.url = url; };
+  raw.evaluate = async fn => {
+    const src = fn.toString();
+    if (src.includes("로그아웃")) return state.loggedIn;
+    return null;
+  };
+  raw.locator = () => ({
+    count: async () => 1,
+    first: () => ({
+      click: async () => {
+        state.clicks += 1;
+        if (state.onCertClick) await state.onCertClick(raw);
+      },
+    }),
+  });
+  return new ChromePage(raw);
+}
+
+test("login은 일반 안내 알림을 승인하고 네이티브 인증서 입력 후 로그인 완료를 금고에 보고한다", async () => {
+  const state = { url: "https://www.wetax.go.kr/login.do", loggedIn: false, clicks: 0 };
+  const dialogActions = [];
+  state.onCertClick = async raw => {
+    raw.emit("dialog", {
+      message: () => "키보드보안 미사용 안내입니다.",
+      accept: () => { dialogActions.push("accept"); },
+      dismiss: () => { dialogActions.push("dismiss"); },
+    });
+  };
+  const page = createFakeLoginPage(state);
+  const { spawn, sent } = createFakeHelper({
+    onStart(proc) { proc.stdout.emit("data", "READY\n"); },
+    onCommand(cmd, proc) {
+      if (cmd === "SIGN") {
+        proc.stdout.emit("data", "SIGNED\n");
+        state.loggedIn = true;
+      } else if (cmd === "OK") {
+        proc.emit("close", 0);
+      }
+    },
+  });
+  await chromeDriver.login(
+    { python_executable: "py", repo_root: "." },
+    page,
+    { spawn, pollMs: 10, timeoutMs: 2000 },
+  );
+  assert.equal(state.clicks, 1);
+  assert.deepEqual(dialogActions, ["accept"]);
+  assert.deepEqual(sent, ["SIGN", "OK"]);
+});
+
+test("login은 설치 안내 알림을 승인하지 않고 닫고 즉시 안전 중단한다", async () => {
+  const state = { url: "https://www.wetax.go.kr/login.do", loggedIn: false, clicks: 0 };
+  const dialogActions = [];
+  state.onCertClick = async raw => {
+    raw.emit("dialog", {
+      message: () => "안전한 홈페이지 사용을 위해 인증서 프로그램 설치페이지로 이동합니다.",
+      accept: () => { dialogActions.push("accept"); },
+      dismiss: () => { dialogActions.push("dismiss"); },
+    });
+  };
+  const page = createFakeLoginPage(state);
+  const { spawn, sent } = createFakeHelper({
+    onStart(proc) { proc.stdout.emit("data", "READY\n"); },
+    onCommand(cmd, proc) {
+      if (cmd === "ABORT") proc.emit("close", 0);
+    },
+  });
+  await assert.rejects(
+    () => chromeDriver.login({ python_executable: "py", repo_root: "." }, page, { spawn, pollMs: 10, timeoutMs: 2000 }),
+    err => err.message === INSTALL_DIALOG_MESSAGE,
+  );
+  assert.deepEqual(dialogActions, ["dismiss"]);
+  assert.deepEqual(sent, ["ABORT"]);
+});
+
+test("login은 금고 잠김(4)이면 로그인 버튼을 누르기 전에 중단한다", async () => {
+  const state = { url: "https://www.wetax.go.kr/login.do", loggedIn: false, clicks: 0 };
+  const page = createFakeLoginPage(state);
+  const { spawn } = createFakeHelper({
+    onStart(proc) {
+      proc.stdout.emit("data", "AUTH_BLOCKED cert\nERROR 잠금 방지 중입니다.\n");
+      proc.emit("close", 4);
+    },
+  });
+  await assert.rejects(
+    () => chromeDriver.login({ python_executable: "py", repo_root: "." }, page, { spawn, pollMs: 10, timeoutMs: 2000 }),
+    /잠금 방지/,
+  );
+  assert.equal(state.clicks, 0);
+});
+
+test("login은 UIA 0개(CrossEX Live Checker) 오류 안내를 그대로 전달한다", async () => {
+  const state = { url: "https://www.wetax.go.kr/login.do", loggedIn: false, clicks: 0 };
+  const page = createFakeLoginPage(state);
+  const { spawn } = createFakeHelper({
+    onStart(proc) { proc.stdout.emit("data", "READY\n"); },
+    onCommand(cmd, proc) {
+      if (cmd === "SIGN") {
+        proc.stdout.emit("data", "ERROR 인증서 창(전자 서명 작성)의 UIA 자식 요소가 0개로 조회되어 CrossEX Live Checker 영향을 확인하세요.\n");
+        proc.emit("close", 1);
+      }
+    },
+  });
+  await assert.rejects(
+    () => chromeDriver.login({ python_executable: "py", repo_root: "." }, page, { spawn, pollMs: 10, timeoutMs: 2000 }),
+    /CrossEX Live Checker/,
+  );
+});
+
+test("login은 서명 뒤 비밀번호 거절 JS 알림이 뜨면 도우미에 REJECTED를 보내 금고를 잠그고 재시도하지 않는다", async () => {
+  const state = { url: "https://www.wetax.go.kr/login.do", loggedIn: false, clicks: 0 };
+  const dialogActions = [];
+  const page = createFakeLoginPage(state);
+  const { spawn, sent } = createFakeHelper({
+    onStart(proc) { proc.stdout.emit("data", "READY\n"); },
+    onCommand(cmd, proc) {
+      if (cmd === "SIGN") {
+        proc.stdout.emit("data", "SIGNED\n");
+        setTimeout(() => {
+          page.raw.emit("dialog", {
+            message: () => "인증서 비밀번호가 틀렸습니다.",
+            accept: () => { dialogActions.push("accept"); },
+            dismiss: () => { dialogActions.push("dismiss"); },
+          });
+        }, 15);
+      } else if (cmd === "REJECTED") {
+        proc.emit("close", 4);
+      }
+    },
+  });
+  await assert.rejects(
+    () => chromeDriver.login({ python_executable: "py", repo_root: "." }, page, { spawn, pollMs: 10, timeoutMs: 2000 }),
+    /재시도하지 않습니다/,
+  );
+  assert.deepEqual(dialogActions, ["dismiss"]);
+  assert.deepEqual(sent, ["SIGN", "REJECTED"]);
 });

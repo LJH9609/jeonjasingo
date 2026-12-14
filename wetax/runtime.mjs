@@ -115,7 +115,7 @@ async function openUpload(page, config, emit, driver) {
     if (attempt) throw new Error("위택스 로그인이 끊겨 있습니다. 다시 로그인한 뒤 검증하세요.");
     emit("STEP 로그인: 끊긴 로그인 다시 하기");
     await cancelled(config);
-    await driver.login(config);
+    await driver.login(config, page);
   }
 }
 
@@ -147,7 +147,7 @@ export async function run(config, emit = message => console.log(message), driver
     let loggedIn = await page.evaluate(() => [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === "로그아웃" && e.getClientRects().length));
     if (!loggedIn && config.action !== "open" && driver?.login) {
       await cancelled(config);
-      await driver.login(config);
+      await driver.login(config, page);
       loggedIn = await page.evaluate(() => [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === "로그아웃" && e.getClientRects().length));
       if (!loggedIn) throw new Error("Chrome 위택스 자동 로그인 완료를 확인하지 못했습니다.");
     }
@@ -156,7 +156,7 @@ export async function run(config, emit = message => console.log(message), driver
       state.status = "login_required";
       state.handed_off = true;
       await save(config.state_file, state);
-      await task.handOff();
+      await task.handOff("login");
       emit("RESULT " + JSON.stringify({status: "login_required", space_id: task.spaceId}));
     };
     if (config.action === "open" || !loggedIn) return await handOffLogin();
@@ -227,12 +227,15 @@ export async function run(config, emit = message => console.log(message), driver
     state.history[config.sha256] = {status, at:new Date().toISOString(), rows};
     await save(config.state_file, state);
     const out = {status, rows, space_id: task.spaceId, message: status === "submitted" ? "위택스 제출 결과 화면을 확인했습니다." : "접수 완료를 확정하지 못했습니다. 위택스 제출결과조회에서 확인하세요. 재제출하지 않습니다."};
-    await task.handOff();
+    await task.handOff("done");
     emit("RESULT " + JSON.stringify(out));
   } catch (error) {
     if (error.code === "EEXIST") emit("ERROR 다른 위택스 작업이 진행 중이거나 이전 작업이 중단되었습니다(잠금 파일이 남음). " + NEEDS_CHECK_TEXT);
     else emit("ERROR " + error.message);
   } finally {
+    if (task?.close) {
+      try { await task.close(); } catch {}
+    }
     if (lock) { await lock.close(); await fs.unlink(config.state_file + ".lock"); }
   }
 }

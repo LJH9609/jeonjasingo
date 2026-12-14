@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,25 +53,35 @@ def test_filing_date_is_korean_date(tmp_path, monkeypatch):
     assert slip.submitted_row("hash")["filed_on"] == "2026-10-23"
 
 
-def test_missing_wetax_tab_gives_a_reason(tmp_path, monkeypatch):
-    # 실제 Chrome에 붙지 않는다. 위택스 탭이 없는 가상 브라우저로 사유가 있는 오류를 확인한다.
-    # playwright가 없는 화면용 .venv에서도 돌도록 모듈째 가짜로 넣는다.
-    import sys
-    from contextlib import contextmanager
-    from types import SimpleNamespace
+def test_fetch_uses_persistent_context_and_logs_in_when_logged_out(tmp_path, monkeypatch):
+    events = []
 
-    class Browser:
-        contexts = [SimpleNamespace(pages=[SimpleNamespace(url="about:blank")])]
+    class FakePage:
+        def goto(self, url):
+            events.append(("goto", url))
+
+        def wait_for_load_state(self):
+            events.append(("load",))
 
     @contextmanager
-    def fake_playwright():
-        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url, timeout=None: Browser()))
+    def fake_wetax_page():
+        events.append(("open_persistent",))
+        yield FakePage()
+        events.append(("close_persistent",))
 
-    monkeypatch.setattr(slip, "check_file", lambda filing: SimpleNamespace(sha256="hash"))
-    monkeypatch.setattr(slip, "submitted_row", lambda sha256: {})
-    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(sync_playwright=fake_playwright))
-    with pytest.raises(RuntimeError, match="위택스 탭"):
-        slip.fetch(tmp_path / "local.Y13", tmp_path)
-    Browser.contexts = []  # 열린 창이 하나도 없을 때도 같은 사유
-    with pytest.raises(RuntimeError, match="위택스 탭"):
-        slip.fetch(tmp_path / "local.Y13", tmp_path)
+    monkeypatch.setattr(slip, "check_file", lambda filing: SimpleNamespace(sha256="abcdef1234567890"))
+    monkeypatch.setattr(slip, "submitted_row", lambda sha256: {"name": "가상인"})
+    monkeypatch.setattr(slip.wetax_browser, "wetax_page", fake_wetax_page)
+    monkeypatch.setattr(slip.wetax_login, "is_logged_in", lambda page: False)
+    monkeypatch.setattr(slip.wetax_login, "load", lambda: "secret-handle")
+    monkeypatch.setattr(slip.wetax_login, "login_page", lambda page, secret: events.append(("login", secret)))
+    monkeypatch.setattr(slip, "_history_row", lambda page, row: "row")
+    monkeypatch.setattr(slip, "_report_id", lambda page, listed: "999")
+    monkeypatch.setattr(slip, "_slip_pdf", lambda page, report_id: b"%PDF-synthetic")
+    monkeypatch.setattr(slip, "has_virtual_account", lambda pdf: True)
+
+    saved = slip.fetch(tmp_path / "local.Y13", tmp_path)
+    assert saved.read_bytes() == b"%PDF-synthetic"
+    assert ("open_persistent",) in events
+    assert ("login", "secret-handle") in events
+    assert ("close_persistent",) in events

@@ -1,34 +1,113 @@
-// 실제 실행용 Chrome 연결. 검증/제출 로직은 Ego Lite와 runtime.mjs를 함께 사용한다.
+// 실제 실행용 Chrome 연결(Playwright launchPersistentContext, 디버그 포트 없음).
+// 검증/제출 로직은 Ego Lite와 runtime.mjs를 함께 사용한다.
 import { chromium } from "playwright-core";
-import { spawn, execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { mkdir, access } from "node:fs/promises";
 import { join } from "node:path";
-import { connect as connectSocket } from "node:net";
-import { randomBytes } from "node:crypto";
 
-const PORT = 9334;
-const ENDPOINT = `http://127.0.0.1:${PORT}`;
-const execute = promisify(execFile);
-const LOGIN_URL = "https://www.wetax.go.kr/login.do";
-// 붙을 때 응답 없는 탭이 있으면 Playwright 연결이 그 탭을 기다리며 멈춘다.
-// 처음 연결은 짧게 기다리고, 넘기면 멈춘 빈 탭을 새 탭으로 바꾼 뒤 한 번 더 붙는다(2026-12-12).
-// 정상 연결도 PC가 바쁘면 8초쯤 걸려(2026-12-12 검토 실측) 처음 대기는 25초로 둔다.
-const FIRST_CONNECT_MS = 25000;
-const RETRY_CONNECT_MS = 60000;
-const PROBE_MS = 3000;
-const NEW_TAB_MS = 15000;
-export const STUCK_MESSAGE = "위택스 전용 Chrome 탭이 응답하지 않습니다. 전용 Chrome 창에 뜬 안내·권한 창"
-  + "(확장 프로그램 안내, 알림 권한 등)이나 확인 창을 직접 처리한 뒤 다시 실행하세요. "
-  + "PC가 바쁘면 잠시 뒤 다시 실행하세요. "
-  + "그래도 같으면 전용 Chrome 창을 모두 닫고 다시 실행하세요.";
+export const LOGIN_URL = "https://www.wetax.go.kr/login.do";
+export const HEADLESS_BLOCKED_MESSAGE = "화면 모드 전체 검증이 끝나지 않아 헤드리스 실행을 허용하지 않습니다.";
+export const PROFILE_LOCKED_MESSAGE =
+  "위택스 전용 Chrome 프로필이 이미 사용 중이거나 실행하지 못했습니다. "
+  + "열려 있는 위택스 전용 Chrome 창을 모두 닫은 뒤 다시 실행하세요.";
+export const INSTALL_DIALOG_MESSAGE =
+  "위택스 보안프로그램 설치 안내 알림이 떠서 자동 로그인을 멈췄습니다. "
+  + "설치 페이지로 이동하지 않았습니다. 보안프로그램 설치 상태와 Chrome 「기기에 있는 앱」 권한을 확인하세요.";
+
+const INSTALL_DIALOG_PATTERNS = [
+  "설치페이지로이동",
+  "인증서프로그램설치",
+  "보안프로그램설치",
+  "프로그램설치페이지",
+  "설치가필요",
+  "설치후이용",
+  "설치하시기",
+  "보안모듈설치",
+  "미설치",
+];
+
+const CERT_REJECTED_PATTERNS = [
+  "비밀번호가 틀",
+  "비밀번호가 일치하지",
+  "비밀번호가 올바르지",
+  "비밀번호가 잘못",
+  "비밀번호를 잘못",
+  "비밀번호가 맞지 않",
+  "비밀번호 불일치",
+  "틀린 비밀번호",
+  "잘못된 비밀번호",
+  "올바르지 않은 비밀번호",
+  "일치하지 않",
+  "암호가 틀",
+  "암호가 일치하지",
+  "암호가 올바르지",
+  "암호가 잘못",
+  "암호를 잘못",
+  "암호가 맞지 않",
+  "암호 불일치",
+  "틀린 암호",
+  "잘못된 암호",
+  "올바르지 않은 암호",
+  "인증서 로그인에 실패",
+];
+
+const CERT_ERROR_NOTICE_RE = /(?:비밀번호|암호)\s*오류(?!\s*시)/;
+
+export function classifyLoginDialog(message) {
+  const normalized = String(message ?? "").trim().replace(/\s+/g, " ");
+  if (!normalized) return "notice";
+  const compact = normalized.replace(/\s+/g, "");
+  if (INSTALL_DIALOG_PATTERNS.some(pattern => compact.includes(pattern))) return "install";
+  if (CERT_REJECTED_PATTERNS.some(pattern => normalized.includes(pattern)) || CERT_ERROR_NOTICE_RE.test(normalized)) {
+    return "rejected";
+  }
+  return "notice";
+}
+
+export function profileDir(config = {}) {
+  if (config?.profile_dir) return config.profile_dir;
+  return join(process.env.LOCALAPPDATA || "", "yangdoseoksa", "wetax-chrome");
+}
+
+export function launchOptions() {
+  // 지방세 프로그램과 동일하게 디버그 포트 없이 설치된 Chrome을 직접 실행한다(6·9차 실측).
+  return {
+    channel: "chrome",
+    headless: false,
+    args: ["--start-maximized"],
+    viewport: null,
+  };
+}
+
+function isProfileLockError(err) {
+  const text = String(err?.message || err || "").toLowerCase();
+  return [
+    "processsingleton",
+    "singletonlock",
+    "user data directory is already in use",
+    "target page, context or browser has been closed",
+    "browser has been closed",
+    "exitcode=21",
+  ].some(marker => text.includes(marker));
+}
 
 export class ChromePage {
   constructor(page) {
     this.raw = page;
     this.label = "p1";
     this.dialog = null;
-    page.on("dialog", dialog => { this.dialog = dialog; });
+    this._dialogHandler = null;
+    page.on("dialog", dialog => {
+      if (this._dialogHandler) {
+        this._dialogHandler(dialog);
+        return;
+      }
+      this.dialog = dialog;
+    });
+  }
+  setDialogHandler(handler) {
+    this._dialogHandler = handler;
+    if (handler) this.dialog = null;
   }
   url() { return this.raw.url(); }
   goto(...args) { return this.raw.goto(...args); }
@@ -47,10 +126,10 @@ export class ChromePage {
       await Promise.race([clicking, dialogEvent]);
       this.pendingClick = clicking;
       clicking.catch(() => {});
-      return this.dialog ? {dialog:{type:this.dialog.type(), message:this.dialog.message()}} : {};
+      return this.dialog ? { dialog: { type: this.dialog.type(), message: this.dialog.message() } } : {};
     } finally { this.raw.off("dialog", heard); }
   }
-  async info() { return {dialog:this.dialog ? {type:this.dialog.type(),message:this.dialog.message()} : null}; }
+  async info() { return { dialog: this.dialog ? { type: this.dialog.type(), message: this.dialog.message() } : null }; }
   async acceptDialog() {
     if (!this.dialog) return false;
     const dialog = this.dialog;
@@ -61,157 +140,266 @@ export class ChromePage {
   }
 }
 
-async function alive() {
-  try { return (await fetch(ENDPOINT + "/json/version", {signal:AbortSignal.timeout(1000)})).ok; }
-  catch { return false; }
+async function isCancelled(cancelFile) {
+  if (!cancelFile) return false;
+  try {
+    await access(cancelFile);
+    return true;
+  } catch (err) {
+    if (err?.code === "ENOENT") return false;
+    throw err;
+  }
 }
 
-/** 탭의 devtools 주소로 `1`을 계산시켜 timeout 안에 답이 오는지 본다.
- * 내장 WebSocket은 닫을 때 멈춘 탭의 응답을 기다리며 연결을 남기므로 net 소켓으로 직접 손잡고 끊는다. */
-export function responds(wsUrl, timeout = PROBE_MS) {
-  return new Promise(resolve => {
-    let url;
-    try { url = new URL(wsUrl); } catch { resolve(false); return; }
-    const socket = connectSocket({host:url.hostname, port:Number(url.port) || 80});
-    let buffer = Buffer.alloc(0);
-    let open = false;
-    const finish = ok => { clearTimeout(timer); socket.destroy(); resolve(ok); };
-    const timer = setTimeout(() => finish(false), timeout);
-    socket.on("error", () => finish(false));
-    socket.on("close", () => finish(false));
-    socket.on("connect", () => socket.write(`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\n`
-      + `Connection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
-    socket.on("data", chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
-      if (!open) {
-        const end = buffer.indexOf("\r\n\r\n");
-        if (end < 0) return;
-        if (!/^HTTP\/1\.[01] 101/.test(buffer.subarray(0, end).toString())) { finish(false); return; }
-        buffer = buffer.subarray(end + 4);
-        open = true;
-        socket.write(maskedText(JSON.stringify({id:1, method:"Runtime.evaluate", params:{expression:"1", returnByValue:true}})));
+async function isLoggedIn(page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("a,button")].some(
+      e => e.textContent.trim() === "로그아웃" && e.getClientRects().length,
+    ));
+}
+
+async function closePopups(page) {
+  try {
+    await page.evaluate(() => {
+      const re = /오늘\s*하루\s*그만\s*보기/;
+      for (const el of document.querySelectorAll("label, span, a, button")) {
+        if (re.test(el.textContent || "") && el.offsetParent !== null) el.click();
       }
-      for (;;) {
-        if (buffer.length < 2) return;
-        let size = buffer[1] & 0x7f, offset = 2;
-        if (size === 126) { if (buffer.length < 4) return; size = buffer.readUInt16BE(2); offset = 4; }
-        else if (size === 127) { if (buffer.length < 10) return; size = Number(buffer.readBigUInt64BE(2)); offset = 10; }
-        if (buffer.length < offset + size) return;
-        const opcode = buffer[0] & 0x0f, data = buffer.subarray(offset, offset + size);
-        buffer = buffer.subarray(offset + size);
-        if (opcode === 0x8) { finish(false); return; }
-        if (opcode === 0x1) { try { if (JSON.parse(data.toString()).id === 1) { finish(true); return; } } catch {} }
+      for (const el of document.querySelectorAll("a, button")) {
+        if (/^\s*닫기\s*$/.test(el.textContent || "") && el.offsetParent !== null) el.click();
       }
     });
-  });
+  } catch {}
 }
 
-function maskedText(text) {
-  const data = Buffer.from(text), mask = randomBytes(4);
-  const head = data.length < 126 ? Buffer.from([0x81, 0x80 | data.length])
-    : data.length < 65536 ? Buffer.from([0x81, 0x80 | 126, data.length >> 8, data.length & 0xff])
-      : (() => { const h = Buffer.alloc(10); h[0] = 0x81; h[1] = 0x80 | 127; h.writeBigUInt64BE(BigInt(data.length), 2); return h; })();
-  return Buffer.concat([head, mask, data.map((byte, i) => byte ^ mask[i % 4])]);
-}
-
-const devtools = {
-  async targets() {
-    const response = await fetch(ENDPOINT + "/json/list", {signal:AbortSignal.timeout(5000)});
-    return (await response.json()).filter(t => t.type === "page");
-  },
-  // Chrome 111부터 /json/new 는 PUT만 받는다.
-  async open(url) {
-    const response = await fetch(ENDPOINT + "/json/new?" + url, {method:"PUT", signal:AbortSignal.timeout(5000)});
-    return response.json();
-  },
-  async close(id) {
-    try { await fetch(ENDPOINT + "/json/close/" + id, {signal:AbortSignal.timeout(5000)}); } catch {}
-  },
-  responds,
-};
-
-/** 이번 고장처럼 아무 화면도 뜨지 않은 탭(제목 없음, about:blank)인가. */
-export function isBlank(target) {
-  return !String(target.title ?? "").trim() || ["", "about:blank"].includes(target.url ?? "");
-}
-
-/** 연결이 시간 초과일 때 빈 탭(제목 없음, about:blank)을 새 위택스 탭으로 바꾼다.
- * 화면이 뜬 탭(제목 있음)이 답하지 않으면 확인 창이 떠 있거나 PC가 바빠 늦을 뿐일 수 있어
- * (2026-12-12 검토 실측) 어떤 탭도 닫지 않고 STUCK_MESSAGE 오류로 끝낸다.
- * 빈 탭은 응답 확인 없이 바꾼다. 멈춘 빈 탭이 `1` 계산에는 가끔 답하면서도 Playwright 연결을
- * 막았고(2026-12-12 실측, 앞으로 가져와도 같음), 빈 탭은 닫아도 잃을 화면이 없다. */
-export async function replaceStuckTabs(tools = devtools, newTabMs = NEW_TAB_MS) {
-  let stuck, fresh;
-  try {
-    const targets = await tools.targets();
-    for (const target of targets) {
-      if (!isBlank(target) && !await tools.responds(target.webSocketDebuggerUrl ?? "")) throw new Error(STUCK_MESSAGE);
-    }
-    stuck = targets.filter(isBlank);
-    if (!stuck.length) return;
-    // 멈춘 탭이 창의 마지막 탭이면 닫을 때 창이 함께 닫히므로 새 탭을 먼저 연다.
-    fresh = await tools.open(LOGIN_URL);
-  } catch { throw new Error(STUCK_MESSAGE); }
-  const deadline = Date.now() + newTabMs;
-  while (!await tools.responds(fresh.webSocketDebuggerUrl ?? "")) {
-    if (Date.now() >= deadline) {
-      await tools.close(fresh.id);
-      throw new Error(STUCK_MESSAGE);
-    }
-    await new Promise(resolve => setTimeout(resolve, 500));
+function formatHelperError(code, lines) {
+  const joined = lines.join("\n");
+  const errorLine = [...lines].reverse().find(line => line.startsWith("ERROR "));
+  const errorMsg = errorLine ? errorLine.slice(6).trim() : "";
+  if (code === 4 || joined.includes("AUTH_BLOCKED")) {
+    return errorMsg || "공동인증서 비밀번호가 직전 로그인에서 거절되어 잠금 방지 중입니다. 「자동 로그인 설정」에서 비밀번호를 확인한 뒤 다시 저장하세요.";
   }
-  for (const target of stuck) await tools.close(target.id);
+  if (code === 3 || joined.includes("NEED_LOGIN")) {
+    return "위택스 자동 로그인 설정이 없습니다. 「자동 로그인 설정」에서 공동인증서 정보를 먼저 등록하세요.";
+  }
+  if (errorMsg) return errorMsg;
+  return "위택스 자동 로그인을 완료하지 못했습니다. 「자동 로그인 설정」과 Chrome의 인증 안내를 확인하세요.";
 }
 
-/** 전용 Chrome에 붙는다. 응답 없는 탭 때문에 멈추면 그 탭을 새 탭으로 바꿔 한 번 더 붙는다. */
-export async function connectWithRecovery(connect, tools = devtools, newTabMs = NEW_TAB_MS) {
-  try { return await connect(FIRST_CONNECT_MS); }
-  catch (err) { if (err?.name !== "TimeoutError") throw err; }
-  await replaceStuckTabs(tools, newTabMs);
-  try { return await connect(RETRY_CONNECT_MS); }
-  catch (err) { throw err?.name === "TimeoutError" ? new Error(STUCK_MESSAGE) : err; }
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 export const chromeDriver = {
-  async connect(config) {
-    if (config.headless) throw new Error("화면 모드 전체 검증이 끝나지 않아 헤드리스 실행을 허용하지 않습니다.");
-    if (!await alive()) {
-      const executable = join(process.env.PROGRAMFILES || "C:/Program Files", "Google/Chrome/Application/chrome.exe");
-      await access(executable);
-      const profile = join(process.env.LOCALAPPDATA, "yangdoseoksa", "wetax-chrome");
-      await mkdir(profile,{recursive:true});
-      const child = spawn(executable,[`--remote-debugging-port=${PORT}`,`--user-data-dir=${profile}`,
-        "--no-first-run","--no-default-browser-check",LOGIN_URL],
-        {stdio:"ignore",detached:true,windowsHide:true});
-      child.unref();
-      const deadline=Date.now()+20000;
-      while (!await alive()) {
-        if (Date.now()>deadline) throw new Error("위택스 전용 Chrome을 열지 못했습니다.");
-        await new Promise(resolve=>setTimeout(resolve,250));
-      }
-    }
-    const browser=await connectWithRecovery(timeout=>chromium.connectOverCDP(ENDPOINT,{timeout}));
-    const context=browser.contexts()[0];
-    const candidates=context.pages().filter(p=>p.url().startsWith("https://www.wetax.go.kr/"));
-    const raw=candidates.at(-1) ?? await context.newPage();
-    const page=new ChromePage(raw);
-    // Chrome은 사용자 실행이므로 Ego 작업공간/조작권과 별도이며 창과 인증 상태는 유지한다.
-    return {spaceId:`chrome:${PORT}`,page:()=>page,handOff:async()=>{}};
-  },
-  async login(config) {
+  async connect(config, _state = null, deps = {}) {
+    if (config.headless) throw new Error(HEADLESS_BLOCKED_MESSAGE);
+    const profile = profileDir(config);
+    await mkdir(profile, { recursive: true });
+    const browserEngine = deps.chromium ?? chromium;
+    let context;
     try {
-      const result=await execute(config.python_executable,["-m","wetax.login","login"],
-        {cwd:config.repo_root,windowsHide:true,encoding:"utf8",timeout:120000});
-      if (!result.stdout.includes('"logged_in":true')) throw new Error("not-logged-in");
+      context = await browserEngine.launchPersistentContext(profile, launchOptions());
     } catch (err) {
-      const out = String(err?.stdout || "");
-      if (err?.code === 4 || out.includes("AUTH_BLOCKED")) {
-        throw new Error("공동인증서 비밀번호가 직전 로그인에서 거절되어 잠금 방지 중입니다. 「자동 로그인 설정」에서 비밀번호를 확인한 뒤 다시 저장하세요.");
+      if (isProfileLockError(err)) throw new Error(PROFILE_LOCKED_MESSAGE);
+      throw err;
+    }
+    let closed = false;
+    context.on?.("close", () => { closed = true; });
+    const pages = context.pages?.() ?? [];
+    const candidates = pages.filter(p => String(p.url?.() || "").startsWith("https://www.wetax.go.kr/"));
+    const raw = candidates.at(-1) ?? pages[0] ?? await context.newPage();
+    const page = new ChromePage(raw);
+    const pollMs = deps.pollMs ?? 500;
+    return {
+      spaceId: "chrome:persistent",
+      page: () => page,
+      async handOff(reason = "") {
+        // 「Chrome 위택스 로그인 창」(open)이나 수동 로그인 인계 시 창을 바로 닫지 않고 사용자가 닫거나 취소할 때까지 기다린다.
+        if (config.action !== "open" && reason !== "login") return;
+        while (!closed) {
+          if (await isCancelled(config.cancel_file)) break;
+          await sleep(pollMs);
+        }
+      },
+      async close() {
+        if (closed) return;
+        closed = true;
+        try { await context.close?.(); } catch {}
+      },
+    };
+  },
+
+  async login(config, page = null, deps = {}) {
+    if (!page) throw new Error("위택스 Chrome 페이지가 열려 있지 않습니다.");
+    if (await isLoggedIn(page)) return;
+    if (!String(await page.url() || "").startsWith(LOGIN_URL)) {
+      await page.goto(LOGIN_URL);
+    }
+    await closePopups(page);
+    if (await isLoggedIn(page)) return;
+
+    const spawnFn = deps.spawn ?? spawn;
+    const pollMs = deps.pollMs ?? 200;
+    const timeoutMs = deps.timeoutMs ?? 60000;
+    const signTimeoutSec = Math.max(5, Math.ceil((deps.signTimeoutMs ?? 30000) / 1000));
+
+    const child = spawnFn(
+      config.python_executable,
+      ["-u", "-m", "wetax.login", "native-sign", "--timeout", String(signTimeoutSec)],
+      {
+        cwd: config.repo_root,
+        windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    const lines = [];
+    let buffer = "";
+    let ready = false;
+    let signed = false;
+    let exited = false;
+    let exitCode = null;
+    let resolveExit;
+    const exitPromise = new Promise(resolve => { resolveExit = resolve; });
+
+    const consume = chunk => {
+      buffer += String(chunk);
+      for (;;) {
+        const idx = buffer.indexOf("\n");
+        if (idx < 0) break;
+        const line = buffer.slice(0, idx).replace(/\r$/, "");
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        lines.push(line);
+        if (line === "READY") ready = true;
+        if (line === "SIGNED") signed = true;
       }
-      if (err?.code === 3 || out.includes("NEED_LOGIN")) {
-        throw new Error("위택스 자동 로그인 설정이 없습니다. 「자동 로그인 설정」에서 공동인증서 정보를 먼저 등록하세요.");
+    };
+
+    child.stdout?.on("data", consume);
+    child.on("close", code => {
+      if (buffer.trim()) {
+        const last = buffer.trim();
+        lines.push(last);
+        if (last === "READY") ready = true;
+        if (last === "SIGNED") signed = true;
       }
-      throw new Error("위택스 자동 로그인을 완료하지 못했습니다. 「자동 로그인 설정」과 Chrome의 인증 안내를 확인하세요.");
+      exited = true;
+      exitCode = code ?? 1;
+      resolveExit(exitCode);
+    });
+    child.on("error", () => {
+      exited = true;
+      exitCode = 1;
+      resolveExit(1);
+    });
+
+    const sendCommand = async cmd => {
+      if (exited) return;
+      try {
+        child.stdin?.write(`${cmd}\n`);
+        child.stdin?.end();
+      } catch {}
+      await Promise.race([exitPromise, sleep(3000)]);
+    };
+
+    let installError = "";
+    let rejectedError = "";
+    let postSignError = "";
+
+    const handleDialog = dialog => {
+      const msg = typeof dialog.message === "function" ? dialog.message() : String(dialog.message || "");
+      const kind = classifyLoginDialog(msg);
+      if (kind === "install") {
+        installError = INSTALL_DIALOG_MESSAGE;
+        Promise.resolve(dialog.dismiss?.()).catch(() => {});
+        return;
+      }
+      if (kind === "rejected") {
+        rejectedError = "인증서 비밀번호 오류 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.";
+        Promise.resolve(dialog.dismiss?.()).catch(() => {});
+        return;
+      }
+      if (!signed) {
+        Promise.resolve(dialog.accept ? dialog.accept() : dialog.dismiss?.()).catch(() => {});
+        return;
+      }
+      postSignError = "인증 중 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.";
+      Promise.resolve(dialog.dismiss?.()).catch(() => {});
+    };
+
+    page.setDialogHandler(handleDialog);
+    try {
+      // 1) 금고·pywinauto 사전 확인(READY) 대기 — 미등록(3)·잠김(4)이면 로그인 버튼을 누르기 전에 멈춘다.
+      const readyDeadline = Date.now() + Math.min(timeoutMs, 15000);
+      while (!ready && !exited && Date.now() < readyDeadline) {
+        if (await isCancelled(config.cancel_file)) {
+          await sendCommand("ABORT");
+          throw new Error("취소했습니다. 제출 이후라면 위택스 신고내역에서 접수 여부를 확인하세요.");
+        }
+        await sleep(Math.min(pollMs, 50));
+      }
+      if (!ready) {
+        if (!exited) {
+          await sendCommand("ABORT");
+          throw new Error("위택스 로그인 도우미가 응답하지 않았습니다. Python 실행 환경을 확인하세요.");
+        }
+        throw new Error(formatHelperError(exitCode, lines));
+      }
+
+      // 2) 공동인증서 로그인 버튼 클릭
+      const buttons = page.raw.locator("#btnCertLogin:visible, #btnBzCertLogin:visible");
+      if (await buttons.count() !== 1) {
+        await sendCommand("ABORT");
+        throw new Error("위택스 공동인증서 로그인 버튼을 한 개로 확인하지 못했습니다.");
+      }
+      await buttons.first().click();
+
+      if (installError) {
+        await sendCommand("ABORT");
+        throw new Error(installError);
+      }
+
+      // 3) Python 도우미에 네이티브 인증서 창 대기·입력 신호 전달
+      child.stdin?.write("SIGN\n");
+
+      // 4) 로그인 완료·거절·설치 알림·취소를 함께 감시한다.
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await isCancelled(config.cancel_file)) {
+          await sendCommand("ABORT");
+          throw new Error("취소했습니다. 제출 이후라면 위택스 신고내역에서 접수 여부를 확인하세요.");
+        }
+        if (installError) {
+          await sendCommand("ABORT");
+          throw new Error(installError);
+        }
+        if (rejectedError) {
+          await sendCommand(signed ? "REJECTED" : "ABORT");
+          throw new Error(rejectedError);
+        }
+        if (postSignError) {
+          await sendCommand("ABORT");
+          throw new Error(postSignError);
+        }
+        if (exited) {
+          throw new Error(formatHelperError(exitCode, lines));
+        }
+        if (await isLoggedIn(page)) {
+          await sendCommand(signed ? "OK" : "ABORT");
+          return;
+        }
+        await sleep(pollMs);
+      }
+      await sendCommand("ABORT");
+      throw new Error("위택스 자동 로그인 완료를 확인하지 못했습니다. 보안프로그램·인증서 선택·추가 인증을 Chrome에서 확인하세요.");
+    } finally {
+      page.setDialogHandler(null);
+      if (!exited) {
+        try { child.stdin?.end(); } catch {}
+        try { child.kill?.(); } catch {}
+      }
     }
   },
 };
