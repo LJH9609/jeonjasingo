@@ -96,7 +96,15 @@ def test_multiple_blank_crossex_items_allow_explicit_cert_index():
     assert not items[0].selected and items[1].selected
 
 
-def _setup_win32_dialog(monkeypatch, *, invoke_closes=False, bm_click_closes=False, invoke_spawns_popup=False):
+def _setup_win32_dialog(
+    monkeypatch,
+    *,
+    invoke_closes=False,
+    bm_click_closes=False,
+    invoke_spawns_popup=False,
+    window_busy=False,
+    busy_raises=False,
+):
     import sys
     from types import SimpleNamespace
 
@@ -106,6 +114,7 @@ def _setup_win32_dialog(monkeypatch, *, invoke_closes=False, bm_click_closes=Fal
         "chars": [],
         "posted": [],
         "invoked": 0,
+        "idle_probes": [],
     }
     CERT_HWND = 100
     EDIT_HWND = 200
@@ -163,10 +172,23 @@ def _setup_win32_dialog(monkeypatch, *, invoke_closes=False, bm_click_closes=Fal
         if invoke_spawns_popup:
             state["popup_open"] = True
 
+    def send_message_timeout(hwnd, msg, wparam, lparam, flags, timeout_ms):
+        state["idle_probes"].append((hwnd, msg, flags, timeout_ms))
+        if busy_raises:
+            raise OSError("ERROR_TIMEOUT")
+        return (0, 0) if window_busy else (1, 0)
+
     monkeypatch.setitem(
         sys.modules,
         "win32con",
-        SimpleNamespace(WM_CHAR=1, WM_GETTEXTLENGTH=2, BM_CLICK=native_login.BM_CLICK, WM_CLOSE=native_login.WM_CLOSE),
+        SimpleNamespace(
+            WM_NULL=native_login.WM_NULL,
+            SMTO_ABORTIFHUNG=native_login.SMTO_ABORTIFHUNG,
+            WM_CHAR=1,
+            WM_GETTEXTLENGTH=2,
+            BM_CLICK=native_login.BM_CLICK,
+            WM_CLOSE=native_login.WM_CLOSE,
+        ),
     )
     monkeypatch.setitem(
         sys.modules,
@@ -178,6 +200,7 @@ def _setup_win32_dialog(monkeypatch, *, invoke_closes=False, bm_click_closes=Fal
             IsWindow=is_window,
             IsWindowVisible=is_window,
             SendMessage=send_message,
+            SendMessageTimeout=send_message_timeout,
             PostMessage=post_message,
             EnumWindows=enum_windows,
             GetWindowThreadProcessId=lambda h: (1, PID),
@@ -223,3 +246,24 @@ def test_enter_closes_dialog_and_aborts_safely_when_confirm_times_out(monkeypatc
         native_login.enter(cert_hwnd, secret, confirm_wait=0.02, close_timeout=0.04, poll_interval=0.01)
     assert state["posted"] == [(ok_hwnd, native_login.BM_CLICK), (cancel_hwnd, native_login.BM_CLICK)]
     assert state["open"] is False
+
+
+@pytest.mark.parametrize("busy_raises", [False, True])
+def test_enter_skips_bm_click_fallback_when_dialog_is_busy(monkeypatch, busy_raises):
+    state, cert_hwnd, _, _ = _setup_win32_dialog(
+        monkeypatch,
+        invoke_closes=False,
+        bm_click_closes=True,
+        window_busy=True,
+        busy_raises=busy_raises,
+    )
+    secret = LoginSecret("synthetic", "pw1234")
+    baseline = native_login.enter(cert_hwnd, secret, confirm_wait=0.02, close_timeout=0.04, poll_interval=0.01)
+    assert native_login.DEFAULT_CONFIRM_WAIT == 2.0
+    assert state["invoked"] == 1
+    assert state["idle_probes"] == [
+        (cert_hwnd, native_login.WM_NULL, native_login.SMTO_ABORTIFHUNG, native_login.IDLE_PROBE_MS)
+    ]
+    assert state["posted"] == []
+    assert state["open"] is True
+    assert baseline["hwnd"] == cert_hwnd

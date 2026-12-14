@@ -16,15 +16,18 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+WM_NULL = 0x0000
+SMTO_ABORTIFHUNG = 0x0002
 BM_CLICK = 0x00F5
 WM_CLOSE = 0x0010
 ID_OK = 1
 ID_CANCEL = 2
 ID_PASSWORD_EDIT = 4009
 
-DEFAULT_CONFIRM_WAIT = 1.5
+DEFAULT_CONFIRM_WAIT = 2.0
 DEFAULT_CLOSE_TIMEOUT = 5.0
 DEFAULT_POLL_INTERVAL = 0.15
+IDLE_PROBE_MS = 300
 
 UIA_EMPTY_MESSAGE = (
     "인증서 창(전자 서명 작성)의 UIA 자식 요소가 0개로 조회되어 자동 입력할 수 없습니다. "
@@ -186,6 +189,25 @@ def _is_window_open(win32gui: Any, hwnd: int) -> bool:
         return bool(win32gui.IsWindowVisible(hwnd))
     except Exception:
         return False
+
+
+def _is_window_idle(win32gui: Any, win32con: Any, hwnd: int, timeout_ms: int = IDLE_PROBE_MS) -> bool:
+    """`SendMessageTimeout(WM_NULL, SMTO_ABORTIFHUNG)`으로 창이 유휴(응답 가능) 상태인지 확인한다.
+
+    첫 클릭의 암호 검증을 처리 중이거나 응답이 없으면 False를 돌려줘 중복 `BM_CLICK` 제출을 막는다.
+    """
+    probe = getattr(win32gui, "SendMessageTimeout", None)
+    if not callable(probe):
+        return True
+    wm_null = getattr(win32con, "WM_NULL", WM_NULL)
+    flags = getattr(win32con, "SMTO_ABORTIFHUNG", SMTO_ABORTIFHUNG)
+    try:
+        result = probe(hwnd, wm_null, 0, 0, flags, timeout_ms)
+    except Exception:
+        return False
+    if isinstance(result, tuple):
+        return bool(result and result[0])
+    return bool(result)
 
 
 def _window_pid(win32gui: Any, hwnd: int) -> int | None:
@@ -416,7 +438,12 @@ def enter(
         return baseline
 
     # 10차 실측: UIA invoke()가 간헐적으로 먹히지 않고 창이 그대로 멈출 때만
-    # (새 알림 창이 없고 입력칸 길이도 그대로일 때) Win32 BM_CLICK(ID 1 확인 단추)으로 1회 폴백한다.
+    # (새 알림 창이 없고, 창이 유휴 상태이며, 입력칸 길이도 그대로일 때)
+    # Win32 BM_CLICK(ID 1 확인 단추)으로 1회 폴백한다.
+    if not _is_window_idle(win32gui, win32con, hwnd):
+        # 첫 클릭의 암호 검증을 처리 중이면 중복 제출(오류 횟수 증가)을 막기 위해 폴백하지 않는다.
+        return baseline
+
     try:
         current_len = win32gui.SendMessage(edit, win32con.WM_GETTEXTLENGTH, 0, 0)
     except Exception:
