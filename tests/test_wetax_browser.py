@@ -74,7 +74,7 @@ def test_wetax_page_selects_wetax_tab_and_always_closes_context(tmp_path, monkey
 
 def test_resolve_python_picks_candidate_with_pywinauto_on_windows(monkeypatch):
     wetax_browser.resolve_python.cache_clear()
-    monkeypatch.setattr(wetax_browser.os, "name", "nt")
+    monkeypatch.setattr(wetax_browser, "_is_windows", lambda: True)
     monkeypatch.setattr(wetax_browser, "_has_local_modules", lambda mods: False)
     monkeypatch.setattr(wetax_browser, "_python_candidates", lambda: [["py", "-3.12"], ["py", "-3"]])
 
@@ -94,6 +94,6 @@ def test_resolve_python_picks_candidate_with_pywinauto_on_windows(monkeypatch):
 
 
 def test_reexec_respects_guard_env(monkeypatch):
-    monkeypatch.setattr(wetax_browser.os, "name", "nt")
+    monkeypatch.setattr(wetax_browser, "_is_windows", lambda: True)
     monkeypatch.setenv("WETAX_NO_REEXEC", "1")
     assert wetax_browser.reexec_if_needed("wetax.login", ["login"]) is None

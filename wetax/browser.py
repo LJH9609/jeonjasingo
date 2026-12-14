@@ -151,9 +151,13 @@ def _python_candidates() -> list[list[str]]:
     return candidates
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _same_executable(first: str, second: str) -> bool:
     try:
-        return os.path.normcase(str(Path(first).resolve())) == os.path.normcase(str(Path(second).resolve()))
+        return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
     except OSError:
         return os.path.normcase(first) == os.path.normcase(second)
 
@@ -170,7 +174,7 @@ def resolve_python(
     비-Windows 환경이거나 적합한 다른 Python을 찾지 못하면 `preferred` 또는 `sys.executable`을 돌려준다.
     """
     fallback = preferred or sys.executable
-    if os.name != "nt":
+    if not _is_windows():
         return fallback
 
     base: tuple[str, ...] = ("pywinauto", "win32gui", "playwright") if require_playwright else ("pywinauto", "win32gui")
@@ -204,7 +208,7 @@ def reexec_if_needed(
     extra_modules: tuple[str, ...] = (),
 ) -> int | None:
     """현재 Python에 필요 모듈이 없으면 해당 모듈이 모두 설치된 Python(예: 3.12)으로 한 번만 재실행한다."""
-    if os.name != "nt" or os.environ.get(_REEXEC_GUARD_ENV):
+    if not _is_windows() or os.environ.get(_REEXEC_GUARD_ENV):
         return None
     base: tuple[str, ...] = ("pywinauto", "win32gui", "playwright") if require_playwright else ("pywinauto", "win32gui")
     modules = base + tuple(extra_modules)
