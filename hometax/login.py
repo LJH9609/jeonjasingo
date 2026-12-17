@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 from . import credentials, popups, runlog
-from .browser import hometax_page
+from .browser import MAIN_URL, hometax_page
 
 FRAME = "#mf_txppWframe_"  # 2026-10-19 로그인 상자 ID 앞부분(10-21 이후 loginboxFrame_ 아래로 바뀜, _open_id_login 참고)
 
@@ -117,7 +118,11 @@ def _sign(page, password: Any, *, source_service: str = "hometax", vault: Any = 
     page.frame(name="dscert").locator("#btn_confirm_iframe").click()
 
 
-def _open_id_login(page, user_id: str, password: Any) -> None:
+class IdFormNotOpened(RuntimeError):
+    """「아이디 로그인」 탭은 눌리는데 아이디 칸이 열리지 않았다. 아이디·비밀번호는 아직 넣지 않은 상태다."""
+
+
+def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = None) -> None:
     """머리글 「로그인」 → 「아이디 로그인」 탭 → 아이디·비밀번호 → 「로그인」.
 
     2026-10-21 홈택스가 로그인 상자 요소 ID를 `mf_txppWframe_loginboxFrame_…`로 바꿔 종전 ID(anchor15·iptUserId·
@@ -127,7 +132,7 @@ def _open_id_login(page, user_id: str, password: Any) -> None:
     tab = page.get_by_role("button", name="아이디 로그인", exact=True)
     if not on_login_page(page):
         page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
-    _show_id_form(page, tab)
+    _show_id_form(page, tab, tries)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
     pw_field = page.locator("input[id$='_iptUserPw']:visible").first
     credentials.use_secret(password, lambda pw: pw_field.fill(pw))
@@ -140,22 +145,97 @@ def _open_id_login(page, user_id: str, password: Any) -> None:
 
 
 TAB_TRIES, TAB_WAIT = 6, 3.0  # 「아이디 로그인」 탭을 누르는 횟수와 한 번에 아이디 칸을 기다리는 초
+REOPEN_TRIES = 10  # 화면을 새로 연 뒤에 탭을 누르는 횟수(한 번만 새로 연다)
+SETTLE_QUIET, SETTLE_MAX = 1.0, 10.0  # 새로 연 첫 화면에서 받는 파일이 없어야 하는 초와 최대로 기다리는 초
 
 
-def _show_id_form(page, tab) -> None:
+def _show_id_form(page, tab, tries: int | None = None) -> None:
     """탭을 누르고 아이디 칸이 보일 때까지 기다린다. 안 보이면 다시 누른다.
 
     Chrome을 새로 띄운 직후에는 홈택스 스크립트가 버튼에 붙기 전이라 클릭이 무시되고 「공동·금융 인증」 탭이
-    그대로 남는다(2026-10-30 실측). 한 번 누르고 아이디 칸을 30초 기다리던 때는 그대로 멈췄다."""
+    그대로 남는다(2026-10-30 실측). 한 번 누르고 아이디 칸을 30초 기다리던 때는 그대로 멈췄다.
+    탭 동작은 보안 스크립트(sesw.hometax.go.kr/secs/veraportNX)까지 다 받은 뒤에야 붙는다(화면 소스로 확인).
+    2026-12-17 새 PC 첫 실행에서는 18초 동안 여섯 번 눌러도 동작이 붙지 않았다(그 응답 지연으로 추정).
+    이때는 _enter_id_login이 화면을 새로 연다."""
     field = page.locator("input[id$='_iptUserId']:visible")
-    for _ in range(TAB_TRIES):
+    for _ in range(tries or TAB_TRIES):
         tab.click()
         deadline = time.monotonic() + TAB_WAIT
         while time.monotonic() < deadline:
             if field.count():
                 return
             page.wait_for_timeout(250)
-    raise RuntimeError("「아이디 로그인」 탭을 눌러도 아이디 로그인 칸이 열리지 않습니다. 전용 Chrome 화면을 확인하세요.")
+    raise IdFormNotOpened("「아이디 로그인」 탭을 눌러도 아이디 로그인 칸이 열리지 않습니다. 전용 Chrome 화면을 확인하세요.")
+
+
+def _watch_requests(page) -> set:
+    """지금부터 보낸 스크립트·자료 요청 중 아직 끝나지 않은 것을 담는 집합. 왜 준비가 안 됐는지 기록에 남기는 데 쓴다."""
+    waiting: set = set()
+
+    def started(request) -> None:
+        if request.resource_type in ("script", "xhr", "fetch"):
+            waiting.add(request)
+
+    page.on("request", started)
+    page.on("requestfinished", waiting.discard)
+    page.on("requestfailed", waiting.discard)
+    return waiting
+
+
+def _waiting_text(waiting: set) -> str:
+    """응답을 기다리는 파일의 주소(물음표 뒤 값은 뺀다). 최대 3개."""
+    urls = [urllib.parse.urlsplit(request.url) for request in list(waiting)]
+    names = sorted({f"{u.netloc}{u.path}" for u in urls})
+    return credentials.mask_text(", ".join(names[:3])) if names else "없음"
+
+
+def _wait_settled(page, waiting: set) -> None:
+    """첫 화면이 받는 파일이 SETTLE_QUIET초 동안 없을 때까지 기다린다(최대 SETTLE_MAX초).
+
+    첫 화면의 작은 로그인 상자가 스크립트를 받는 중에 「로그인」을 누르면 상자가 사라지면서 홈택스 스크립트가 오류로
+    끝나고, 같은 스크립트를 기다리던 로그인 화면의 탭에 동작이 붙지 않는다(2026-12-17 저장된 화면 소스로 재현)."""
+    deadline = time.monotonic() + SETTLE_MAX
+    quiet_since = time.monotonic()
+    while time.monotonic() < deadline:
+        if waiting:
+            quiet_since = time.monotonic()
+        elif time.monotonic() - quiet_since >= SETTLE_QUIET:
+            return
+        page.wait_for_timeout(250)
+
+
+def _stop_if_unexpected(page, windows: list) -> None:
+    """처음 보는 알림이나 새 창이 떠 있으면 누르거나 닫지 않고 멈춘다(화면을 새로 열면 안내가 사라지므로 먼저 본다)."""
+    messages = popups.visible_messages(page)
+    if messages:
+        raise RuntimeError(_notice_message(messages))
+    if any(not window.is_closed() for window in windows):
+        raise RuntimeError("로그인 중 새 창이 떠서 멈췄습니다. 전용 Chrome에서 새 창의 안내를 확인하세요.")
+
+
+def _enter_id_login(page, user_id: str, password: Any) -> None:
+    """아이디 로그인. 아이디 칸이 안 열리면 홈택스 첫 화면을 새로 열어 한 번만 더 한다.
+
+    새로 여는 것은 아이디·비밀번호를 넣기 전(IdFormNotOpened)뿐이라 로그인 시도 횟수는 늘지 않는다."""
+    windows: list = []  # 이 화면이 새로 띄운 창
+    page.on("popup", windows.append)
+    waiting = _watch_requests(page)
+    try:
+        _open_id_login(page, user_id, password)
+        return
+    except IdFormNotOpened:
+        _stop_if_unexpected(page, windows)
+        print(f"STEP 로그인: 로그인 화면이 준비되지 않아 새로 엽니다(응답 대기: {_waiting_text(waiting)})", flush=True)
+    page.goto(MAIN_URL, wait_until="domcontentloaded")
+    _wait_settled(page, waiting)
+    try:
+        _open_id_login(page, user_id, password, tries=REOPEN_TRIES)
+    except IdFormNotOpened as exc:
+        _stop_if_unexpected(page, windows)
+        raise IdFormNotOpened(
+            "화면을 새로 열어도 아이디 로그인 칸이 열리지 않습니다. 아이디·비밀번호는 넣지 않았습니다. "
+            f"응답을 기다리는 파일: {_waiting_text(waiting)}. 전용 Chrome 화면과 인터넷·보안프로그램을 확인하세요."
+        ) from exc
 
 
 NOTICE_GRACE = 3.0  # 규칙에 없는 알림이 이만큼 계속 떠 있으면 기다리지 않고 멈춘다(초)
@@ -224,7 +304,7 @@ def login(*, vault: Any = None) -> str:
             return "이미 로그인되어 있습니다."
         if _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
-            _open_id_login(page, creds.user_id, creds.password)
+            _enter_id_login(page, creds.user_id, creds.password)
         # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
         # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않고 금고에 auth_rejected를 보고한다.
         alerts: list[str] = []
