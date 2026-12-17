@@ -125,3 +125,136 @@ def test_password_is_not_typed_again_when_the_certificate_window_shows_a_failure
     with pytest.raises(RuntimeError, match='더 넣지 않습니다'):
         login._sign(Page(), 'synthetic-password')
     assert typed == []
+
+
+# --- 아이디 칸이 안 열릴 때 화면을 새로 열어 한 번 더 하기 (2026-12-17 새 PC 첫 실행) ---
+
+class Request:
+    def __init__(self, url, resource_type='script'):
+        self.url, self.resource_type = url, resource_type
+
+
+class Window:
+    def __init__(self, closed=False):
+        self.closed = closed
+
+    def is_closed(self):
+        return self.closed
+
+
+class ReopenScreen(Screen):
+    """보안 스크립트 응답이 오지 않아 탭에 동작이 붙지 않는 화면. good_after번째로 새로 열면 정상이 된다."""
+
+    VERA = 'https://sesw.example.test/secs/veraportNX/veraport20.js?key=HIDDEN'
+
+    def __init__(self, good_after=None, **kwargs):
+        super().__init__(**kwargs)
+        self.handlers, self.opened, self.good_after = {}, 0, good_after
+        self.pending = Request(self.VERA)
+        self.ignored_tab_clicks = 10**6
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    def get_by_role(self, role, *, name, exact):
+        if name == '아이디 로그인' and not any(kind == 'request' for kind, _ in self.events):
+            self.events.append(('request', None))
+            self.handlers['request'](Request('https://example.test/logo.png', 'image'))
+            self.handlers['request'](self.pending)
+        return super().get_by_role(role, name=name, exact=exact)
+
+    def goto(self, url, **kwargs):
+        self.events.append(('goto', url))
+        self.opened += 1
+        if self.good_after is not None and self.opened >= self.good_after:
+            self.ignored_tab_clicks = 0
+            self.handlers['requestfailed'](self.pending)  # 새로 열면 앞 화면의 요청은 끊긴다
+
+
+def reopen(page, monkeypatch, messages=()):
+    clock = iter(range(0, 10**6))
+    monkeypatch.setattr(login.time, 'monotonic', lambda: next(clock) * 0.5)
+    monkeypatch.setattr(login.popups, 'visible_messages', lambda page: list(messages))
+    login._enter_id_login(page, 'synthetic-user', 'synthetic-password')
+
+
+def names(page):
+    return [name for name, _ in page.events]
+
+
+def test_login_screen_is_reopened_once_when_the_tab_never_became_ready(monkeypatch, capsys):
+    page = ReopenScreen(good_after=1)
+    reopen(page, monkeypatch)
+    assert [e for e in page.events if e[0] == 'goto'] == [('goto', login.MAIN_URL)]
+    before = names(page)[:names(page).index('goto')]
+    assert before.count('아이디 로그인') == login.TAB_TRIES
+    assert not any('ipt' in name for name in before)  # 새로 열기 전에는 아이디·비밀번호를 넣지 않는다
+    assert names(page).count('로그인') == 1
+    out = capsys.readouterr().out
+    assert 'sesw.example.test/secs/veraportNX/veraport20.js' in out
+    assert 'HIDDEN' not in out and 'logo.png' not in out and 'synthetic' not in out
+
+
+def test_reopened_screen_that_still_fails_stops_without_typing(monkeypatch):
+    page = ReopenScreen()
+    with pytest.raises(login.IdFormNotOpened, match='veraport20.js') as stopped:
+        reopen(page, monkeypatch)
+    assert '아이디 로그인 칸' in str(stopped.value)
+    assert names(page).count('goto') == 1
+    assert '로그인' not in names(page) and not any('ipt' in name for name in names(page))
+
+
+def test_unknown_notice_stops_instead_of_reopening(monkeypatch):
+    page = ReopenScreen(good_after=1)
+    with pytest.raises(RuntimeError, match='보안프로그램 설치'):
+        reopen(page, monkeypatch, messages=['보안프로그램 설치가 필요합니다'])
+    assert 'goto' not in names(page) and '로그인' not in names(page)
+
+
+@pytest.mark.parametrize('closed', [False, True])
+def test_new_window_stops_instead_of_reopening(monkeypatch, closed):
+    page = ReopenScreen(good_after=1)
+    shown = page.get_by_role
+
+    def popup_then(*args, **kwargs):
+        if page.handlers.get('popup') and 'popup' not in names(page):
+            page.events.append(('popup', None))
+            page.handlers['popup'](Window(closed))
+        return shown(*args, **kwargs)
+
+    page.get_by_role = popup_then
+    if closed:  # 스스로 닫힌 창은 남은 안내가 없으므로 이어 간다
+        reopen(page, monkeypatch)
+        assert names(page).count('goto') == 1
+    else:
+        with pytest.raises(RuntimeError, match='새 창'):
+            reopen(page, monkeypatch)
+        assert 'goto' not in names(page)
+
+
+def test_failure_after_the_form_opened_is_never_retried(monkeypatch):
+    page = ReopenScreen(button_count=2)
+    page.ignored_tab_clicks = 0
+    with pytest.raises(RuntimeError, match='한 개로'):
+        reopen(page, monkeypatch)
+    assert 'goto' not in names(page)
+
+
+def test_settling_waits_for_the_files_of_the_first_screen(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(login.time, 'monotonic', lambda: clock[0])
+    waiting = {'파일'}
+
+    class Page:
+        def wait_for_timeout(self, ms):
+            clock[0] += ms / 1000
+            if clock[0] >= 3:
+                waiting.clear()
+
+    login._wait_settled(Page(), waiting)
+    # 마지막으로 받는 중이던 확인(0.25초 간격)부터 센다
+    assert 3 + login.SETTLE_QUIET - 0.25 <= clock[0] < 3 + login.SETTLE_QUIET + 0.5
+    clock[0], waiting = 0.0, {'끝나지 않는 파일'}
+    monkeypatch.setattr(Page, 'wait_for_timeout', lambda self, ms: clock.__setitem__(0, clock[0] + ms / 1000))
+    login._wait_settled(Page(), waiting)
+    assert clock[0] == pytest.approx(login.SETTLE_MAX)
