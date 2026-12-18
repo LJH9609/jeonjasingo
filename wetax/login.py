@@ -27,6 +27,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, TypeVar
 
+import submit_guard
+
 from . import browser as wetax_browser
 from . import native_login
 
@@ -481,7 +483,7 @@ def login_page(page, secret: LoginSecret, timeout: float = 60) -> None:
             rejected_alerts.append(msg)
             dialog.dismiss()
             return
-        if not signing and not signed:
+        if not signing and not signed and not submit_guard.is_submit_dialog(msg):  # 제출을 묻는 창은 받지 않는다
             accept = getattr(dialog, "accept", None)
             if callable(accept):
                 accept()

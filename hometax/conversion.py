@@ -28,6 +28,9 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import submit_guard
+from submit_guard import certificate
+
 from . import checkpoint, credentials, login as login_module, popups, runlog
 from .amounts import file_amounts, installment
 from .browser import MAIN_URL, hometax_page
@@ -92,6 +95,7 @@ def _confirm(page, expected: str, timeout: float = 15.0) -> None:
     while time.monotonic() < deadline:
         messages = popups.visible_messages(page)
         if any(expected in m for m in messages):
+            submit_guard.check("확인", expected)  # 제출을 묻는 알림이면 사용자 확인 블록 안에서만 누른다
             box = page.locator(popups._BOX).filter(has_text=expected).last  # 겹치면 위(나중) 알림부터
             box.locator("input[id$='_wframe_btn_confirm']").first.click()
             box.wait_for(state="hidden", timeout=10000)
@@ -496,18 +500,22 @@ def submit(filing: Path, out_dir: Path) -> dict[str, str]:
             raise RuntimeError(f"제출 목록이 한 건의 미제출 신고가 아닙니다: {rows}")
         row = rows[0]
         checkpoint.assert_current(state, sha256, row, page)
-        checkpoint.mark_submitting(state, sha256)
-        print("STEP 제출", flush=True)  # 이 뒤에 취소하면 접수됐을 수 있다(화면이 경고한다)
-        page.get_by_text("전자파일 제출하기", exact=False).filter(visible=True).last.click()
-        _confirm(page, "정상 변환된 신고서를 제출합니다")
-        if sha256 != checkpoint.digest(filing):
-            raise RuntimeError("제출 확인 도중 신고 파일이 바뀌었습니다. 접수 여부를 확인하고 다시 검증하세요.")
-        # 증여세는 두 번째 확인이 뜨지만 양도소득세는 첫 확인만으로 접수된다(2026-10-23 실측).
-        _wait_until(lambda: _visible(page, "접수 되었습니다") or login_module._cert_password(page) is not None
-                    or any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)), 30, "제출 확인")
-        if any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)):
-            _confirm(page, "신고서를 제출하시겠습니까")
-        _wait_receipt(page)
+        # 프로그램이 제출 단추를 누르는 길은 사용자가 Windows 확인 창에서 「예」를 누를 때만 열린다(2026-12-18).
+        details = [f"신고 파일: {filing.name}", f"제출 목록: {row.name} {row.form} 납부할 세액 {row.payable:,}원"]
+        with submit_guard.user_approved("홈택스 「전자파일 제출하기」와 확인 창·제출 전자서명", details):
+            checkpoint.mark_submitting(state, sha256)
+            print("STEP 제출", flush=True)  # 이 뒤에 취소하면 접수됐을 수 있다(화면이 경고한다)
+            submit_guard.check("전자파일 제출하기")
+            page.get_by_text("전자파일 제출하기", exact=False).filter(visible=True).last.click()
+            _confirm(page, "정상 변환된 신고서를 제출합니다")
+            if sha256 != checkpoint.digest(filing):
+                raise RuntimeError("제출 확인 도중 신고 파일이 바뀌었습니다. 접수 여부를 확인하고 다시 검증하세요.")
+            # 증여세는 두 번째 확인이 뜨지만 양도소득세는 첫 확인만으로 접수된다(2026-10-23 실측).
+            _wait_until(lambda: _visible(page, "접수 되었습니다") or login_module._cert_password(page) is not None
+                        or any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)), 30, "제출 확인")
+            if any("신고서를 제출하시겠습니까" in m for m in popups.visible_messages(page)):
+                _confirm(page, "신고서를 제출하시겠습니까")
+            _wait_receipt(page)
         return _after_accepted(page, filing, state, sha256, row, out_dir)
 
 
@@ -653,10 +661,11 @@ def _wait_receipt(page, timeout: float = 60.0) -> None:
                     loaded.cert_password,
                     source_service=loaded.cert_source,
                     vault=loaded.vault,
+                    purpose="submit",
                 )
             else:
                 _, password = loaded
-                login_module._sign(page, password)
+                login_module._sign(page, password, purpose="submit")
             login_module._wait_cert_closed(page)
             signed += 1
             print("STEP 전자서명", flush=True)
@@ -808,11 +817,14 @@ def _main(argv: list[str], log: Path | None) -> int:
             return 0
         auto_submit = "--auto-submit" in argv  # 명시적으로 고를 때만 프로그램이 제출 단추를 누른다
         argv = [a for a in argv if a != "--auto-submit"]
+        cert_checked = False
         if len(argv) in (3, 4) and argv[0] == "run":  # 화면의 「신고 진행」: 로그인부터 파일명 변경까지 한 번에
             tax, filing = tax_name(argv[1]), Path(argv[2])
             out_dir = Path(argv[3]) if len(argv) == 4 else filing.parent  # 저장 폴더를 주지 않으면 신고 파일 폴더
             for row in prepare(tax, filing):
                 print(f"{row.name} {row.period} {row.form} 과세표준 {row.tax_base:,} 납부세액 {row.payable:,}", flush=True)
+            print(certificate.confirm_before_submit("홈택스"), flush=True)  # 첫 실제 제출 전 인증서 확인(2026-12-18)
+            cert_checked = True
             if auto_submit:
                 argv = ["submit", str(filing), str(out_dir)]
             else:
@@ -824,6 +836,8 @@ def _main(argv: list[str], log: Path | None) -> int:
             argv = ["saved"]
         elif len(argv) == 3 and argv[0] == "submit":
             filing = Path(argv[1])
+            if not cert_checked:  # run --auto-submit은 위에서 이미 확인했다
+                print(certificate.confirm_before_submit("홈택스"), flush=True)
             form = filing.read_bytes()[2:7].decode("ascii", "replace")
             tax = next((name for name, (_, code) in TAXES.items() if code and form.startswith(code)), "")
             saved = submit(filing, Path(argv[2]))
@@ -842,6 +856,11 @@ def _main(argv: list[str], log: Path | None) -> int:
         print(f"NEED_LOGIN {exc.item_ref}")
         print(f"ERROR {credentials.mask_text(str(exc))}")
         return credentials.EXIT_NEED_LOGIN
+    except submit_guard.SubmitBlocked as exc:  # 제출 계열 잠금·인증서 확인 거절: 누르지 않고 멈췄다
+        runlog.exception()
+        print(f"SUBMIT_BLOCKED {exc}")
+        print(f"ERROR {credentials.mask_text(str(exc))}")
+        return 1
     except checkpoint.NeedsCheck as exc:
         runlog.exception()
         print(f"{checkpoint.NEEDS_CHECK} 홈택스")

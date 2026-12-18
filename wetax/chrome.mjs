@@ -4,6 +4,7 @@ import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { mkdir, access } from "node:fs/promises";
 import { join } from "node:path";
+import { askUser, blockedMessage, isSubmitClick, isSubmitDialog, LABEL_JS, SubmitBlocked } from "./submit_guard.mjs";
 
 export const LOGIN_URL = "https://www.wetax.go.kr/login.do";
 export const HEADLESS_BLOCKED_MESSAGE = "화면 모드 전체 검증이 끝나지 않아 헤드리스 실행을 허용하지 않습니다.";
@@ -97,6 +98,7 @@ export class ChromePage {
     this.label = "p1";
     this.dialog = null;
     this._dialogHandler = null;
+    this.submitApproved = false;  // 사용자가 확인 창에서 「예」를 누른 동안만 참(approveSubmit)
     page.on("dialog", dialog => {
       if (this._dialogHandler) {
         this._dialogHandler(dialog);
@@ -117,7 +119,21 @@ export class ChromePage {
   waitForURL(...args) { return this.raw.waitForURL(...args); }
   waitForLoadState(...args) { return this.raw.waitForLoadState(...args); }
   setInputFiles(selector, files) { return this.raw.locator(selector).setInputFiles(files); }
+  // 제출 계열 단추·확인 창은 사용자 확인 없이 누르지 않는다(2026-12-18). 글자를 못 읽으면 누르지 않는다.
+  async guard(selector) {
+    let label;
+    try { label = await this.raw.locator(selector).evaluate(LABEL_JS); }
+    catch { throw new SubmitBlocked("누를 요소의 글자를 읽지 못해 누르지 않았습니다(제출 단추일 수 있어 막습니다)."); }
+    const [own, box] = Array.isArray(label) ? label : ["", ""];
+    if (isSubmitClick(own, box) && !this.submitApproved) throw new SubmitBlocked(blockedMessage(own));
+  }
+  async approveSubmit(config, what, details = [], deps = {}) {
+    this.submitApproved = await askUser(config, what, details, deps);
+    return this.submitApproved;
+  }
+  endSubmit() { this.submitApproved = false; }
   async click(selector) {
+    await this.guard(selector);
     let heard;
     const dialogEvent = new Promise(resolve => { heard = dialog => resolve(dialog); });
     this.raw.once("dialog", heard);
@@ -132,6 +148,7 @@ export class ChromePage {
   async info() { return { dialog: this.dialog ? { type: this.dialog.type(), message: this.dialog.message() } : null }; }
   async acceptDialog() {
     if (!this.dialog) return false;
+    if (isSubmitDialog(this.dialog.message()) && !this.submitApproved) throw new SubmitBlocked(blockedMessage(this.dialog.message()));
     const dialog = this.dialog;
     this.dialog = null;
     await dialog.accept();
@@ -318,6 +335,11 @@ export const chromeDriver = {
       }
       if (kind === "rejected") {
         rejectedError = "인증서 비밀번호 오류 알림이 발생해 멈췄습니다. Chrome 안내를 확인하세요. 비밀번호를 재시도하지 않습니다.";
+        Promise.resolve(dialog.dismiss?.()).catch(() => {});
+        return;
+      }
+      if (isSubmitDialog(msg)) {  // 로그인 중 제출을 묻는 창은 받지 않는다(2026-12-18)
+        postSignError = "로그인 중 제출을 묻는 창이 떠서 받지 않고 멈췄습니다. Chrome 화면을 확인하세요.";
         Promise.resolve(dialog.dismiss?.()).catch(() => {});
         return;
       }

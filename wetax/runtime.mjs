@@ -189,6 +189,15 @@ export async function run(config, emit = message => console.log(message), driver
     const rows = validationRows(current);
     assertPending(state, {...current, rows, sha256: await fileHash(config)});
     await cancelled(config);
+    if (config.auto_submit) {
+      // 프로그램이 누르는 길은 사용자 전용 확인 창에서 「예」를 받을 때만 열린다(2026-12-18). 이력을 남기기 전에 묻는다.
+      const details = [`신고 파일: ${path.basename(config.filing)}`,
+        `제출 목록: ${rows[0].name} 납부할 세액 ${rows[0].payable.toLocaleString("en-US")}원`];
+      if (!page.approveSubmit || !(await page.approveSubmit(config, "위택스 「제출」과 확인 창", details))) {
+        throw new Error("사용자 확인 창에서 「예」를 받지 못해 제출 단추를 누르지 않았습니다. 제출은 사용자가 Chrome 화면에서 직접 하세요. " +
+          "(AI·자동 작업은 여기서 멈추고 보고합니다.)");
+      }
+    }
     state.history ??= {};
     state.status = "submitting";
     state.history[config.sha256] = {status: "submitting", at: new Date().toISOString()};
@@ -203,6 +212,7 @@ export async function run(config, emit = message => console.log(message), driver
       await fileHash(config);
       await page.acceptDialog();
       await page.waitForURL("**" + RESULT_PATH, { timeout: 60000 });
+      page.endSubmit?.();
     } else {
       // 기본(2026-12-11 사용자 결정): 제출 목록에서 멈추고 사용자가 Chrome에서 「제출」과 확인 창을 직접 누르기를 기다린다.
       emit("STEP 제출 대기(사용자가 직접 제출)");

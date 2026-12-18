@@ -85,6 +85,8 @@ async function fixture(t, options={}) {
       return {};
     },
     async info(){return {};}, async acceptDialog(){calls.push(["accept"]);},
+    async approveSubmit(c,what){calls.push(["approve",what]);return options.approve ?? true;},
+    endSubmit(){calls.push(["endSubmit"]);},
     async evaluate(fn,arg){
       const source=fn.toString();
       if (source.replace(/\s/g,"")==="()=>location.pathname") {
@@ -306,4 +308,26 @@ test("제출 단계에서 멈춘 파일은 다시 실행하면 「확인 필요�
   await run({...config,action:"run"},m=>lines.push(m));
   assert.equal(calls.length,before);
   assert(lines.some(m=>m.includes("확인 필요 풀기")));
+});
+
+test("auto_submit도 사용자가 확인 창에서 「예」를 누르지 않으면 제출 단추를 누르지 않고 이력도 남기지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{approve:false});
+  const lines=[];
+  await run({...config,action:"run"},line=>lines.push(line));
+  assert(calls.some(c=>c[0]==="approve"));
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  assert(!calls.some(c=>c[0]==="accept"));
+  assert(lines.some(l=>l.startsWith("ERROR ") && l.includes("「예」를 받지 못해")));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.history?.[config.sha256],undefined);  // 「제출 여부 확인 필요」로도 남기지 않는다
+});
+
+test("승인 수단이 없는 브라우저(Ego Lite)는 auto_submit으로도 누르지 않는다",async t=>{
+  const {config,calls,task}=await fixture(t);
+  const page=task.page();
+  delete page.approveSubmit;
+  const lines=[];
+  await run({...config,action:"run"},line=>lines.push(line));
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  assert(lines.some(l=>l.startsWith("ERROR ")));
 });

@@ -224,3 +224,30 @@ def real_jhvault(isolate_vault_and_legacy_env: Path) -> Any:
     if jhv is None:
         pytest.skip("이 환경에 로그인 금고(jhvault) 저장소가 없어 실제 금고 연동 시험을 건너뜁니다.")
     return jhv.Vault(isolate_vault_and_legacy_env, backend=FakeDpapiBackend())
+
+
+# --- 제출 잠금·인증서 확인(2026-12-18): 시험 중에는 실제 Windows 확인 창을 절대 띄우지 않는다 ---
+import submit_guard  # noqa: E402
+from submit_guard import certificate as _certificate  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def confirm_window(monkeypatch, tmp_path):
+    """사용자 확인 창 대역. 기본 답은 「아니요」(막는 쪽). 묻는 내용은 asked에 남는다.
+    인증서는 빈 NPKI·시험 폴더의 확인 기록을 쓴다."""
+    state = {"answer": False, "asked": []}
+
+    def fake(title, text):
+        state["asked"].append((title, text))
+        return state["answer"]
+    monkeypatch.setattr(submit_guard, "ask_user", fake)
+    monkeypatch.setattr(_certificate, "npki_roots", lambda: [])
+    monkeypatch.setattr(_certificate, "store_path", lambda: tmp_path / "cert_confirmed.json")
+    return state
+
+
+@pytest.fixture
+def user_says_yes(confirm_window):
+    """사용자가 확인 창에서 「예」를 누른 경우."""
+    confirm_window["answer"] = True
+    return confirm_window
