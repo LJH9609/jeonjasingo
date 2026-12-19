@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from hometax import login
@@ -258,3 +260,97 @@ def test_settling_waits_for_the_files_of_the_first_screen(monkeypatch):
     monkeypatch.setattr(Page, 'wait_for_timeout', lambda self, ms: clock.__setitem__(0, clock[0] + ms / 1000))
     login._wait_settled(Page(), waiting)
     assert clock[0] == pytest.approx(login.SETTLE_MAX)
+
+
+# --- 머리글 「로그인」이 안 보이면 로그인 화면 주소로 바로 가기 (2026-12-19 Chrome 재시작 직후 두 번 멈춤) ---
+
+from submit_guard import playwright_lock  # noqa: E402
+
+
+class NoHeaderScreen(Screen):
+    """첫 화면에 머리글 「로그인」이 보이지 않는다. login_page_after_goto이면 주소로 간 뒤 로그인 화면이 뜬다."""
+
+    def __init__(self, login_page_after_goto=True):
+        super().__init__()
+        self.login_page_after_goto, self.went = login_page_after_goto, False
+
+    def get_by_role(self, role, *, name, exact):
+        control = super().get_by_role(role, name=name, exact=exact)
+        if name == '아이디 로그인':
+            control.visible = self.went and self.login_page_after_goto
+        return control
+
+    def get_by_text(self, text, *, exact):
+        assert text == '로그인' and exact
+        events = self.events
+
+        class Header(Control):
+            def click(self, **kwargs):
+                events.append(('머리글', kwargs))
+                raise playwright_lock.TargetNotFound('누를 요소를 찾지 못했습니다(화면에 없음, 제출 잠금 아님)')
+        return Header(events, '머리글')
+
+    def goto(self, url, **kwargs):
+        self.events.append(('goto', url))
+        self.went = True
+
+
+def test_missing_header_goes_to_the_login_page_address(monkeypatch, capsys):
+    page = NoHeaderScreen()
+    login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    header = [kw for name, kw in page.events if name == '머리글']
+    assert header == [{'no_wait_after': True, 'timeout': login.HEADER_WAIT * 1000}]  # 30초가 아니라 10초만 기다린다
+    assert ('goto', login.LOGIN_URL) in page.events
+    assert names(page).index('goto') < names(page).index('아이디 로그인')
+    assert page.events[-1] == ('로그인', {'no_wait_after': True})
+    assert '로그인 화면 주소로 바로' in capsys.readouterr().out
+
+
+def test_login_page_address_that_shows_no_tab_stops_before_typing(monkeypatch):
+    clock = iter(range(0, 10**6))
+    monkeypatch.setattr(login.time, 'monotonic', lambda: next(clock) * 0.5)
+    page = NoHeaderScreen(login_page_after_goto=False)
+    with pytest.raises(login.LoginScreenNotFound, match='아이디·비밀번호는 넣지 않았습니다'):
+        login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    assert names(page).count('goto') == 1
+    assert '아이디 로그인' not in names(page) and not any('ipt' in name for name in names(page))
+
+
+def test_submit_lock_is_not_swallowed_by_the_header_fallback():
+    page = NoHeaderScreen()
+
+    class Blocked(Control):
+        def click(self, **kwargs):
+            raise login.submit_guard.SubmitBlocked('제출 계열')
+    page.get_by_text = lambda *a, **k: Blocked(page.events, '머리글')
+    with pytest.raises(login.submit_guard.SubmitBlocked):
+        login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    assert 'goto' not in names(page)
+
+
+def test_failed_login_leaves_a_masked_screen_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(login.runlog, 'folder', lambda: tmp_path)
+
+    class Body:
+        def inner_text(self, timeout=None):
+            return ('홈택스 로그인 900101-1234567 사업자 123-45-67890 전화 010-1234-5678 '
+                    'someone@example.test 납부세액 1,234,000원')
+
+    class Shot:
+        url = 'https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml&secret=1'
+
+        def screenshot(self, path, timeout=None):
+            Path(path).write_bytes(b'png')
+
+        def locator(self, selector):
+            assert selector == 'body'
+            return Body()
+
+    with login.runlog.recording('login') as log:
+        login.runlog.snapshot(Shot(), 'login')
+    text = log.read_text(encoding='utf-8')
+    assert list(tmp_path.glob('*-login.png'))
+    assert '멈춘 화면' in text and '홈택스 로그인' in text and 'secret' not in text
+    for number in ('900101', '1234567', '67890', '5678', '1,234,000', 'someone@'):
+        assert number not in text
+

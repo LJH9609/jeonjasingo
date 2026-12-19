@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import submit_guard
+from submit_guard import playwright_lock
 
 from . import credentials, popups, runlog
 from .browser import MAIN_URL, hometax_page
@@ -138,7 +139,7 @@ def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = Non
     # 같은 문구의 숨은 제목이 있어 실제 버튼 역할로 구별한다.
     tab = page.get_by_role("button", name="아이디 로그인", exact=True)
     if not on_login_page(page):
-        page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
+        _open_login_screen(page)
     _show_id_form(page, tab, tries)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
     pw_field = page.locator("input[id$='_iptUserPw']:visible").first
@@ -149,6 +150,40 @@ def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = Non
     # 로그인 뒤 메인 화면의 장시간 연결 때문에 클릭 자체가 시간 초과여도
     # 로그인은 성공한 경우가 있었다. 완료는 아래 상태 폴링으로 판단한다.
     submit.click(no_wait_after=True)
+
+
+# 로그인이 끊긴 상태에서 세목 메뉴를 열면 홈택스가 전체 로그인 화면을 낸다(2026-11-05 실측,
+# conversion._raise_if_login_page). 머리글 「로그인」이 안 보일 때 이 주소로 바로 간다.
+LOGIN_URL = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
+             "&tmIdx=04&tm2lIdx=0405000000&tm3lIdx=0405050000")
+HEADER_WAIT = 10.0  # 머리글 「로그인」을 기다리는 초
+LOGIN_PAGE_WAIT = 20.0  # 로그인 화면 주소로 간 뒤 「아이디 로그인」 탭을 기다리는 초
+
+
+class LoginScreenNotFound(RuntimeError):
+    """머리글 「로그인」도, 로그인 화면 주소로 간 뒤의 「아이디 로그인」 탭도 보이지 않았다. 아이디·비밀번호는 넣지 않았다."""
+
+
+def _open_login_screen(page) -> None:
+    """머리글 「로그인」을 누른다. HEADER_WAIT초 안에 안 보이면 로그인 화면 주소로 바로 간다.
+
+    2026-12-19: Chrome을 닫았다 다시 띄운 직후(세션 쿠키 없음) 머리글 「로그인」이 30초 동안 보이지 않아 두 번 멈췄다.
+    그때 잠금이 시간 초과를 「제출 단추일 수 있음」으로 바꿔 내 원인이 가려졌다(submit_guard.playwright_lock.TargetNotFound)."""
+    header = page.get_by_text("로그인", exact=True).filter(visible=True).first
+    try:
+        header.click(no_wait_after=True, timeout=HEADER_WAIT * 1000)
+        return
+    except playwright_lock.TargetNotFound:
+        print(f"STEP 로그인: 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않아 로그인 화면 주소로 바로 엽니다", flush=True)
+    page.goto(LOGIN_URL, wait_until="domcontentloaded")
+    deadline = time.monotonic() + LOGIN_PAGE_WAIT
+    while time.monotonic() < deadline:
+        if on_login_page(page):
+            return
+        page.wait_for_timeout(500)
+    raise LoginScreenNotFound(
+        f"머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않았고, 로그인 화면 주소로 가도 「아이디 로그인」 탭이 "
+        f"{LOGIN_PAGE_WAIT:.0f}초 안에 보이지 않습니다. 아이디·비밀번호는 넣지 않았습니다. 전용 Chrome 화면을 확인하세요.")
 
 
 TAB_TRIES, TAB_WAIT = 6, 3.0  # 「아이디 로그인」 탭을 누르는 횟수와 한 번에 아이디 칸을 기다리는 초
@@ -311,7 +346,11 @@ def login(*, vault: Any = None) -> str:
             return "이미 로그인되어 있습니다."
         if _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
-            _enter_id_login(page, creds.user_id, creds.password)
+            try:
+                _enter_id_login(page, creds.user_id, creds.password)
+            except Exception:
+                runlog.snapshot(page, "login")  # 멈춘 화면(스크린샷·가린 글자 일부)을 실행 기록에 남긴다
+                raise
         # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
         # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않고 금고에 auth_rejected를 보고한다.
         alerts: list[str] = []

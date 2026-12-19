@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
 import traceback
@@ -92,3 +93,47 @@ def exception() -> None:
         tee = _active[-1]
         tee.file.write(credentials.mask_text(traceback.format_exc()))
         tee.file.flush()
+
+
+TEXT_LIMIT = 300  # 실행 기록에 남기는 화면 글자 수
+_NUMBERS = re.compile(r"\d[\d\-*.,/ ]{2,}\d|\d{3,}")  # 주민·사업자·전화·계좌번호와 금액(세 자리 이상 숫자)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def mask_screen_text(text: str) -> str:
+    """화면 글자를 기록용으로 가린다. 비밀값(credentials.mask_text)에 더해 세 자리 이상 숫자 묶음과 전자우편을 지운다."""
+    masked = credentials.mask_text(" ".join(str(text or "").split()))
+    masked = _EMAIL.sub("[전자우편]", masked)
+    return _NUMBERS.sub("[번호]", masked)
+
+
+def snapshot(page, label: str) -> Path | None:
+    """멈춘 화면의 스크린샷과 가린 글자 일부를 실행 기록에 남긴다. 기록 중이 아니거나 실패하면 조용히 넘어간다.
+
+    스크린샷은 기록 파일과 같은 로컬 폴더에만 둔다(기록과 같이 최근 KEEP개). 입력칸 값은 글자로 읽지 않는다(innerText)."""
+    if not _active:
+        return None
+    directory = folder()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    shot: Path | None = directory / f"{stamp}-{label}.png"
+    try:
+        page.screenshot(path=str(shot), timeout=5000)
+    except Exception as exc:
+        print(f"STEP 기록: 화면 저장 실패({type(exc).__name__})", flush=True)
+        shot = None
+    try:
+        text = page.locator("body").inner_text(timeout=3000)
+    except Exception as exc:
+        text = f"(화면 글자를 읽지 못함: {type(exc).__name__})"
+    try:
+        url = str(page.url).split("?")[0]
+    except Exception:
+        url = ""
+    print(f"STEP 기록: 멈춘 화면 {shot.name if shot else '없음'} · 주소 {url} · 글자 「{mask_screen_text(text)[:TEXT_LIMIT]}」",
+          flush=True)
+    for old in sorted(directory.glob("*.png"))[:-KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return shot

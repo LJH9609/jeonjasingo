@@ -328,3 +328,59 @@ def test_no_certificate_file_asks_every_time_and_records_nothing(tmp_path, confi
 def test_broken_certificate_file_is_skipped(tmp_path):
     put_cert(tmp_path, "a", b"\x30\x82\xff\xff broken")
     assert certificate.find_certificates([tmp_path]) == []
+
+
+import builtins  # noqa: E402
+
+
+# --- 누를 요소가 없을 때(2026-12-19): 제출 잠금이 아니라 「찾지 못함」으로 알린다 ---
+
+class TimeoutError(Exception):  # Playwright의 TimeoutError처럼 이름만 같은 예외
+    pass
+
+
+class FakeLocator:
+    def __init__(self, error=None, count=0, label=("", "")):
+        self.error, self.n, self.label, self.timeouts = error, count, label, []
+
+    def filter(self, **kwargs):
+        return self
+
+    def count(self):
+        if isinstance(self.n, Exception):
+            raise self.n
+        return self.n
+
+    def evaluate(self, js, timeout=None):
+        self.timeouts.append(timeout)
+        if self.error:
+            raise self.error
+        return list(self.label)
+
+
+def test_missing_element_is_reported_as_not_found_not_as_a_submit_lock():
+    from submit_guard import playwright_lock
+    target = FakeLocator(TimeoutError("Timeout 10000ms exceeded"), count=0)
+    with pytest.raises(playwright_lock.TargetNotFound, match="찾지 못했습니다") as found:
+        playwright_lock.guard(target, 10000)
+    assert not isinstance(found.value, submit_guard.SubmitBlocked)
+    assert isinstance(found.value, builtins.TimeoutError)  # 기존 `except TimeoutError` 처리에도 걸린다
+    assert target.timeouts == [10000]  # 누르는 호출에 준 시간만 기다린다
+
+
+@pytest.mark.parametrize("target", [
+    FakeLocator(TimeoutError("timeout"), count=1),          # 요소는 있는데 못 읽음
+    FakeLocator(TimeoutError("timeout"), count=RuntimeError("x")),  # 세지 못함
+    FakeLocator(RuntimeError("strict mode violation"), count=0),   # 시간 초과가 아닌 오류
+])
+def test_unreadable_but_present_or_uncertain_element_is_still_blocked(target):
+    from submit_guard import playwright_lock
+    with pytest.raises(submit_guard.SubmitBlocked, match="읽지 못해"):
+        playwright_lock.guard(target)
+
+
+def test_submit_button_that_is_found_is_still_blocked():
+    from submit_guard import playwright_lock
+    with pytest.raises(submit_guard.SubmitBlocked):
+        playwright_lock.guard(FakeLocator(label=("전자파일 제출하기", "")), 5000)
+    playwright_lock.guard(FakeLocator(label=("다음", "")), 5000)  # 제출 계열이 아니면 그대로 누른다

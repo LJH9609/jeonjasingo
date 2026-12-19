@@ -94,3 +94,59 @@ def test_user_yes_unlocks_only_inside_the_block(page, user_says_yes):
     with pytest.raises(submit_guard.SubmitBlocked):
         page.locator("#send").click(timeout=2000)
     assert hits(page) == ["send"]
+
+
+# --- 누를 요소가 없을 때(2026-12-19 Chrome 재시작 직후 머리글 「로그인」을 못 찾고 「제출 단추일 수 있음」으로 멈춤) ---
+
+LATE = """<!doctype html><meta charset="utf-8"><body>
+<a id="hidden_login" style="display:none" onclick="window.hits.push('hidden')">로그인</a>
+<script>window.hits = [];
+setTimeout(() => { const b = document.createElement('input'); b.type = 'button'; b.id = 'late_send';
+  b.value = '신고서 제출하기'; b.onclick = () => window.hits.push('late'); document.body.appendChild(b); }, 300);
+</script>"""
+
+
+def test_missing_element_is_not_found_not_a_submit_lock(page):
+    page.set_content(LATE)
+    target = page.get_by_text("로그인", exact=True).filter(visible=True).first
+    with pytest.raises(playwright_lock.TargetNotFound) as found:
+        target.click(timeout=1000, no_wait_after=True)
+    assert not isinstance(found.value, submit_guard.SubmitBlocked)
+    assert "로그인" in str(found.value)
+
+
+def test_submit_button_that_appears_late_is_still_locked(page):
+    page.set_content(LATE)
+    with pytest.raises(submit_guard.SubmitBlocked):
+        page.locator("#late_send").click(timeout=3000)
+    with pytest.raises(submit_guard.SubmitBlocked):  # 여러 개라 하나로 못 읽는 경우도 계속 막는다
+        page.set_content(PAGE + '<input type="button" value="전자파일 제출하기">')
+        page.get_by_text("전자파일 제출하기").click(timeout=1000)
+    assert hits(page) == []
+
+
+HOME = """<!doctype html><meta charset="utf-8"><body><div id="header"><a style="display:none">로그인</a></div>"""
+LOGIN_SCREEN = """<!doctype html><meta charset="utf-8"><body>
+<button onclick="document.getElementById('ids').style.display='block'">아이디 로그인</button>
+<div id="ids" style="display:none"><input id="x_iptUserId"><input id="x_iptUserPw" type="password">
+<button onclick="window.done = true">로그인</button></div>"""
+
+
+def test_login_falls_back_to_the_login_page_address(page, monkeypatch, capsys):
+    """가짜 홈택스(page.route로 가로챔, 인터넷 접속 없음)에서 머리글이 없으면 로그인 화면 주소로 넘어간다."""
+    from hometax import login
+
+    def fake(route):
+        url = route.request.url
+        if not url.startswith("https://hometax.go.kr/"):
+            return route.abort()
+        route.fulfill(content_type="text/html; charset=utf-8", body=LOGIN_SCREEN if "tm3lIdx" in url else HOME)
+    page.route("**/*", fake)
+    monkeypatch.setattr(login, "HEADER_WAIT", 1.0)
+    try:
+        page.goto(login.MAIN_URL)
+        login._open_id_login(page, "synthetic-user", "synthetic-password")
+        assert page.url == login.LOGIN_URL and page.evaluate("window.done === true")
+        assert "로그인 화면 주소로 바로" in capsys.readouterr().out
+    finally:
+        page.unroute("**/*")
