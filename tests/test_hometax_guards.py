@@ -144,7 +144,7 @@ def test_file_edit_or_page_refresh_invalidates_the_prior_validation(tmp_path, mo
     assert not page.clicked
 
 
-def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission(tmp_path, monkeypatch):
+def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission(user_says_yes, tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
 
     def failed_confirmation(*args):
@@ -161,7 +161,7 @@ def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
     assert len(page.clicked) == 1
 
 
-def test_receipt_number_is_recorded_before_saving_pdfs(tmp_path, monkeypatch):
+def test_receipt_number_is_recorded_before_saving_pdfs(user_says_yes, tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
     confirmed = []
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: confirmed.append(text))
@@ -182,7 +182,7 @@ def test_receipt_number_is_recorded_before_saving_pdfs(tmp_path, monkeypatch):
         conversion.submit(filing, tmp_path)
 
 
-def test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission(tmp_path, monkeypatch):
+def test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission(user_says_yes, tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
     monkeypatch.setattr(page, "inner_text", lambda: "접수 되었습니다.")  # 접수번호가 보이지 않는 화면
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: None)
@@ -596,7 +596,7 @@ def test_release_only_unblocks_a_stuck_submission_never_an_accepted_one(tmp_path
     assert checkpoint.read()["history"][sha]["status"] == "submitted"  # 이미 접수: 풀지 않는다
 
 
-def test_run_waits_for_the_user_by_default_and_clicks_only_with_auto_submit(tmp_path, monkeypatch, capsys):
+def test_run_waits_for_the_user_by_default_and_clicks_only_with_auto_submit(user_says_yes, tmp_path, monkeypatch, capsys):
     filing = tmp_path / "synthetic.01"
     filing.write_bytes(b"01G101500")
     calls = []
@@ -614,7 +614,7 @@ def _null():
     yield None
 
 
-def test_run_result_carries_rename_failure_and_owner_name(tmp_path, monkeypatch, capsys):
+def test_run_result_carries_rename_failure_and_owner_name(user_says_yes, tmp_path, monkeypatch, capsys):
     """이름을 바꾸지 못하면 RESULT에 rename_error를 남긴다. 성명 대조에는 신고 파일의 신고인을 쓴다."""
     import json
     from hometax import receipt_name

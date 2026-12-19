@@ -11,6 +11,7 @@
 ├── submit_ui/                      → 시작 창과 홈택스·위택스·일괄 신고 창(PySide6, .venv)
 ├── hometax/                        → 홈택스 브라우저 조작·스캔 나누기(시스템 Python + Playwright·pymupdf). hometax/AGENTS.md
 ├── wetax/                          → 위택스 브라우저 조작(Python + Node). Ego Lite 검증·Chrome 제출
+├── submit_guard/                   → 제출 계열 단추 잠금·첫 실제 제출 전 인증서 확인(판정 규칙 rules.json, Node도 읽음)
 ├── tests/                          → 가상 자료 검사(pytest, node --test)
 └── docs/                           → 결정 0011·0016, 제출 검증표, 파일명변경기 넘겨받기 약속(handoff-renamer.md)
 ```
@@ -23,8 +24,9 @@
 - 양도석사가 쓰는 실행 인수 `main.py hometax|wetax|batch [--tax 세목] [파일...]`을 바꾸면 양도석사 `yangdoseoksa/submit_launcher.py`도 함께 바꾼다(`tests/test_main_window.py`).
 - 실제 고객 신고 파일·접수증·납부서를 Git에 넣지 않는다.
 - 신고 파일을 읽는 바이트 자리, 저장 폴더, 접수증·납부서 이름, 실패 때의 행동은 [넘겨받기 약속](docs/handoff-renamer.md)을 따른다. 「제출」 단추는 기본으로 사용자가 누른다(`--auto-submit`은 명시적 선택).
+- 제출은 사용자만 한다(2026-12-18). 프로그램은 제출 계열 단추·제출 확인 창·로그인 뒤 제출 전자서명을 `submit_guard`로 잠그고, 사용자 전용 Windows 확인 창(제목 「사용자 전용 확인」)에서 「예」를 받을 때만 푼다. 실제 제출 흐름은 처음 쓰는 공동인증서(NPKI 공개 인증서의 이름·발급자·만료일)를 같은 창으로 확인받는다. **AI는 이 제출 확인 창과 인증서 확인 창의 「예」를 절대 누르지 않는다(화면 조작 도구로도). 뜨면 멈추고 보고한다.** 잠금을 풀 플래그·환경변수를 만들지 않고, 페이지 스크립트로 누르는 코드(`el.click()`)로 잠금을 돌아가지 않는다.
 - 세부 규칙은 `hometax/AGENTS.md`(홈택스 화면 알림·대기·요소 ID·실행 기록)를 따른다.
 
 ## 검증
 
-`.\.venv\Scripts\python.exe -m pytest -q`, `.\.venv\Scripts\python.exe -m ruff check .`, `node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs`.
+`.\.venv\Scripts\python.exe -m pytest -q`, `.\.venv\Scripts\python.exe -m ruff check .`, `node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs`. 실제 Chrome(헤드리스, 가짜 페이지) 잠금 시험은 Playwright가 있는 시스템 Python으로 `py -m pytest -q -p no:cacheprovider tests/test_submit_guard_browser.py`(.venv에서는 건너뜀).

@@ -20,6 +20,9 @@ import sys
 import uuid
 from pathlib import Path
 
+import submit_guard
+from submit_guard import certificate
+
 from . import ego
 from .filing import check_file
 
@@ -50,6 +53,16 @@ def release(filing: Path, root: Path | None = None) -> str:
         os.replace(temporary, state_file)
     lock.unlink(missing_ok=True)
     return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
+
+
+def _cert_name_hint() -> str:
+    """금고 위택스 인증서 항목의 이름(cert_name, 비밀 아님). 인증서가 여럿일 때 고르는 데만 쓴다. 못 읽으면 ""."""
+    try:
+        from . import login as wetax_login
+
+        return wetax_login.load().certificate_name or ""
+    except Exception:
+        return ""
 
 
 def work_dir() -> Path:
@@ -112,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         config = configuration(args.action, args.filing, resume_login=args.resume_login,
                                root=args.work_dir, space_id=args.space_id, browser=args.browser,
                                auto_submit=args.auto_submit)
+        if args.action in ("run", "submit"):  # 첫 실제 제출 전 인증서 확인(2026-12-18). 검증만은 묻지 않는다
+            print(certificate.confirm_before_submit("위택스", _cert_name_hint()), flush=True)
         command = ego.command(config, Path(config["state_file"]).parent / "rounds")
         # Ego Lite의 console 출력은 stderr로 온다(2026-10-23 실측). QProcess도 두 채널을 합친다.
         # 줄마다 바로 내보낸다: 「제출 대기」 안내가 사용자가 제출을 누르기 전에 화면에 보여야 한다(2026-12-11).
@@ -133,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
         if (result.returncode or not has_result) and not has_error:  # 사유가 이미 있으면 덮지 않는다
             print("ERROR 브라우저 작업을 마치지 못했습니다. 브라우저 연결과 조작권을 확인하세요.")
         return 1 if result.returncode or not has_result or any(line.startswith("ERROR ") for line in output.splitlines()) else 0
+    except submit_guard.SubmitBlocked as exc:  # 인증서 확인 거절: 브라우저를 열지 않고 멈췄다
+        print(f"SUBMIT_BLOCKED {exc}")
+        print(f"ERROR {exc}")
+        return 1
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"ERROR {exc}")
         return 1

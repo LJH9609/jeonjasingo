@@ -30,6 +30,7 @@ test("Chrome 제출 확인창을 자동 승인하지 않고 공유 엔진의 확
   let complete;
   let accepted = false;
   raw.locator = () => ({
+    evaluate: async () => ["제출", ""],
     click: () => new Promise(resolve => {
       complete = resolve;
       queueMicrotask(() => raw.emit("dialog", {
@@ -40,6 +41,7 @@ test("Chrome 제출 확인창을 자동 승인하지 않고 공유 엔진의 확
     }),
   });
   const page = new ChromePage(raw);
+  page.submitApproved = true;  // 사용자가 확인 창에서 「예」를 누른 뒤(approveSubmit)
   const receipt = await page.click("#btnSend");
   assert.equal(accepted, false);
   assert.equal(receipt.dialog.message, "제출하시겠습니까?");
@@ -51,7 +53,7 @@ test("Chrome 제출 확인창을 자동 승인하지 않고 공유 엔진의 확
 
 test("Chrome 일반 버튼은 새 확인창이 없어도 끝나고 임시 리스너를 남기지 않는다", async () => {
   const raw = new EventEmitter();
-  raw.locator = () => ({ click: async () => {} });
+  raw.locator = () => ({ evaluate: async () => ["다음", ""], click: async () => {} });
   const page = new ChromePage(raw);
   assert.deepEqual(await page.click('text="다음"'), {});
   assert.equal(raw.listenerCount("dialog"), 1);
@@ -301,4 +303,67 @@ test("login은 서명 뒤 비밀번호 거절 JS 알림이 뜨면 도우미에 R
   );
   assert.deepEqual(dialogActions, ["dismiss"]);
   assert.deepEqual(sent, ["SIGN", "REJECTED"]);
+});
+
+// --- 제출 잠금(2026-12-18): Python과 같은 판정 표(tests/fixtures/submit_guard_cases.json) ---
+import { readFileSync } from "node:fs";
+import { askUser, isSubmitClick, isSubmitDialog, SubmitBlocked } from "../wetax/submit_guard.mjs";
+
+const CASES = JSON.parse(readFileSync(new URL("./fixtures/submit_guard_cases.json", import.meta.url), "utf8"));
+
+test("제출 판정 표를 Python과 같게 본다", () => {
+  for (const [label, box, blocked] of CASES.click) assert.equal(isSubmitClick(label, box), blocked, `${label} / ${box}`);
+  for (const [message, blocked] of CASES.dialog) assert.equal(isSubmitDialog(message), blocked, message);
+});
+
+function lockedPage(label, onClick = () => {}) {
+  const raw = new EventEmitter();
+  raw.locator = () => ({
+    evaluate: async () => { if (label instanceof Error) throw label; return label; },
+    click: async () => { onClick(); },
+  });
+  return new ChromePage(raw);
+}
+
+test("사용자 확인 없이는 제출 계열 단추를 누르지 않는다", async () => {
+  let clicked = 0;
+  await assert.rejects(lockedPage(["제출", ""], () => clicked++).click("#btnSend"), SubmitBlocked);
+  await assert.rejects(lockedPage(["확인", "신고서를 제출하시겠습니까?"], () => clicked++).click("a.ok"), SubmitBlocked);
+  await assert.rejects(lockedPage(new Error("detached"), () => clicked++).click("#x"), /글자를 읽지 못해/);
+  assert.equal(clicked, 0);
+  const page = lockedPage(["제출", ""], () => clicked++);
+  page.submitApproved = true;
+  await page.click("#btnSend");
+  page.endSubmit();
+  await assert.rejects(page.click("#btnSend"), SubmitBlocked);
+  assert.equal(clicked, 1);
+});
+
+test("사용자 확인 없이는 제출 확인창을 받지 않는다", async () => {
+  const raw = new EventEmitter();
+  let accepted = false;
+  const page = new ChromePage(raw);
+  raw.emit("dialog", { type: () => "confirm", message: () => "제출하시겠습니까?", accept: async () => { accepted = true; } });
+  await assert.rejects(page.acceptDialog(), SubmitBlocked);
+  assert.equal(accepted, false);
+  raw.emit("dialog", { type: () => "confirm", message: () => "로그아웃 하시겠습니까?", accept: async () => { accepted = true; } });
+  await page.acceptDialog();
+  assert.equal(accepted, true);
+});
+
+test("확인 창의 「예」(종료 코드 0)만 허용으로 본다", async () => {
+  const fake = code => () => {
+    const child = new EventEmitter();
+    const sent = [];
+    child.stdin = { end: text => { sent.push(text); queueMicrotask(() => child.emit("close", code)); } };
+    child.sent = sent;
+    return child;
+  };
+  const config = { python_executable: "python", repo_root: "." };
+  assert.equal(await askUser(config, "위택스 제출", ["가상"], { spawn: fake(0) }), true);
+  assert.equal(await askUser(config, "위택스 제출", [], { spawn: fake(1) }), false);
+  assert.equal(await askUser(config, "위택스 제출", [], { spawn: () => { throw new Error("no python"); } }), false);
+  const page = lockedPage(["제출", ""]);
+  assert.equal(await page.approveSubmit(config, "위택스 제출", [], { spawn: fake(1) }), false);
+  assert.equal(page.submitApproved, false);
 });

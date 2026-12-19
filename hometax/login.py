@@ -16,6 +16,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+import submit_guard
+
 from . import credentials, popups, runlog
 from .browser import MAIN_URL, hometax_page
 
@@ -94,8 +96,13 @@ def _cert_alert(page) -> str:
     return " ".join(alert.first.inner_text().split()) if alert.count() else ""
 
 
-def _sign(page, password: Any, *, source_service: str = "hometax", vault: Any = None) -> None:
-    """인증서 목록에서 선택된 인증서(홈택스가 기본 선택)로 서명한다."""
+def _sign(page, password: Any, *, source_service: str = "hometax", vault: Any = None,
+          purpose: str = "login") -> None:
+    """인증서 목록에서 선택된 인증서(홈택스가 기본 선택)로 서명한다.
+
+    purpose="submit"(로그인 뒤 뜬 서명창, 곧 제출 전자서명)은 사용자 확인 블록 안에서만 한다(2026-12-18)."""
+    if purpose != "login":
+        submit_guard.check_signature()
     field = _cert_password(page)
     if field is None:
         raise RuntimeError("인증서 선택창이 떠 있지 않습니다.")
@@ -396,7 +403,12 @@ def sign(*, vault: Any = None) -> str:
     loaded = credentials.load(vault=vault) if vault is not None else credentials.load()
     creds = _unpack_credentials(loaded)
     with hometax_page() as page:
-        _sign(page, creds.cert_password, source_service=creds.cert_source, vault=creds.vault)
+        if not is_logged_in(page):  # 로그인 화면의 인증서 창
+            _sign(page, creds.cert_password, source_service=creds.cert_source, vault=creds.vault)
+            return "인증서 서명 확인을 눌렀습니다."
+        # 로그인된 뒤 뜬 서명창은 제출 전자서명이다. 사용자가 확인 창에서 「예」를 누를 때만 서명한다(2026-12-18).
+        with submit_guard.user_approved("홈택스 로그인 뒤 뜬 인증서 창(제출 전자서명)에 저장된 비밀번호로 서명"):
+            _sign(page, creds.cert_password, source_service=creds.cert_source, vault=creds.vault, purpose="submit")
         return "인증서 서명 확인을 눌렀습니다."
 
 

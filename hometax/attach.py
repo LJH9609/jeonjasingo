@@ -18,6 +18,8 @@ import re
 import sys
 from pathlib import Path
 
+import submit_guard
+
 from . import checkpoint, runlog
 from . import conversion as c
 from .browser import hometax_page
@@ -168,9 +170,13 @@ def _attach_logged_in(state: dict, tax: str, rrn: str, front: str, receipt_no: s
             dialog.accept() if DONE in dialog.message else dialog.dismiss()
 
         popup.on("dialog", on_dialog)
-        _mark(state, receipt_no, "submitting", pdfs)
-        print("STEP 부속서류 제출", flush=True)
-        popup.locator("input[value='부속서류 제출하기']").first.click()
+        # 「부속서류 제출하기」도 제출 계열이다. 사용자가 Windows 확인 창에서 「예」를 누를 때만 누른다(2026-12-18).
+        details = [f"접수번호: {receipt_no}", *(f"첨부: {p.name}" for p in pdfs)]
+        with submit_guard.user_approved("홈택스 「부속서류 제출하기」", details):
+            _mark(state, receipt_no, "submitting", pdfs)
+            print("STEP 부속서류 제출", flush=True)
+            submit_guard.check("부속서류 제출하기")
+            popup.locator("input[value='부속서류 제출하기']").first.click()
         def answered() -> bool:
             # 동기 Playwright는 브라우저를 부르는 동안에만 알림 이벤트를 처리한다. sleep만 하며 기다리면
             # 완료 알림이 떠 있는 채 멈춘다(2026-10-30 증여세 실측). 본 화면에서 잠깐 기다려 이벤트를 돌린다.

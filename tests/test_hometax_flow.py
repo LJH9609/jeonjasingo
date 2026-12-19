@@ -309,8 +309,8 @@ def test_receipt_wait_signs_a_certificate_window_without_asking(monkeypatch):
                         lambda page: object() if current["state"] == "cert" else None)
     monkeypatch.setattr(conversion.credentials, "load", lambda: ("id", "secret"))
 
-    def sign(page, password):
-        events.append(("sign", password))
+    def sign(page, password, purpose="login"):
+        events.append(("sign", password, purpose))
         current["state"] = next(states)
 
     def closed(page):
@@ -321,7 +321,8 @@ def test_receipt_wait_signs_a_certificate_window_without_asking(monkeypatch):
     monkeypatch.setattr(conversion.login_module, "_wait_cert_closed", closed)
     monkeypatch.setattr(conversion.time, "sleep", lambda s: None)
     conversion._wait_receipt(Page(), timeout=5)
-    assert events == [("sign", "secret"), "closed"]
+    # 접수 대기 중 서명창은 제출 전자서명으로 서명한다(사용자 확인 블록 밖이면 _sign이 막는다).
+    assert events == [("sign", "secret", "submit"), "closed"]
 
 
 def test_receipt_wait_gives_up_with_a_hint(monkeypatch):

@@ -63,6 +63,9 @@ def launch_context(playwright: Any, *, profile: Path | None = None, headless: bo
         raise ValueError(HEADLESS_BLOCKED_MESSAGE)
     target_profile = Path(profile) if profile is not None else profile_dir()
     target_profile.mkdir(parents=True, exist_ok=True)
+    from submit_guard import playwright_lock
+
+    playwright_lock.install()  # 제출 계열 단추 잠금(2026-12-18)
     try:
         return playwright.chromium.launch_persistent_context(
             str(target_profile),

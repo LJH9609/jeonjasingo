@@ -213,6 +213,9 @@ def connect_chrome(p, port: int = PORT, home_url: str = MAIN_URL, name: str = "�
 
     p는 sync_playwright()가 준 객체다. 위택스(wetax.login·wetax.slip)도 이것으로 붙는다.
     """
+    from submit_guard import playwright_lock
+
+    playwright_lock.install()  # 제출 계열 단추·확인 창 잠금(2026-12-18 사용자 규칙 「제출은 사용자만」)
     endpoint = f"http://127.0.0.1:{port}"
     try:
         return p.chromium.connect_over_cdp(endpoint, timeout=FIRST_CONNECT_MS)
