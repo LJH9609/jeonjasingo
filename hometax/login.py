@@ -152,38 +152,34 @@ def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = Non
     submit.click(no_wait_after=True)
 
 
-# 로그인이 끊긴 상태에서 세목 메뉴를 열면 홈택스가 전체 로그인 화면을 낸다(2026-11-05 실측,
-# conversion._raise_if_login_page). 머리글 「로그인」이 안 보일 때 이 주소로 바로 간다.
-LOGIN_URL = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
-             "&tmIdx=04&tm2lIdx=0405000000&tm3lIdx=0405050000")
-HEADER_WAIT = 10.0  # 머리글 「로그인」을 기다리는 초
-LOGIN_PAGE_WAIT = 20.0  # 로그인 화면 주소로 간 뒤 「아이디 로그인」 탭을 기다리는 초
+HEADER_WAIT = 30.0  # 머리글 「로그인」을 기다리는 초(한 번 새로 연 뒤에도 같은 만큼)
 
 
 class LoginScreenNotFound(RuntimeError):
-    """머리글 「로그인」도, 로그인 화면 주소로 간 뒤의 「아이디 로그인」 탭도 보이지 않았다. 아이디·비밀번호는 넣지 않았다."""
+    """첫 화면을 새로 열어도 머리글 「로그인」이 보이지 않았다. 아이디·비밀번호는 넣지 않았다."""
 
 
 def _open_login_screen(page) -> None:
-    """머리글 「로그인」을 누른다. HEADER_WAIT초 안에 안 보이면 로그인 화면 주소로 바로 간다.
+    """머리글 「로그인」을 누른다. HEADER_WAIT초 안에 안 보이면 첫 화면을 한 번 새로 열고 다시 기다린다.
 
-    2026-12-19: Chrome을 닫았다 다시 띄운 직후(세션 쿠키 없음) 머리글 「로그인」이 30초 동안 보이지 않아 두 번 멈췄다.
-    그때 잠금이 시간 초과를 「제출 단추일 수 있음」으로 바꿔 내 원인이 가려졌다(submit_guard.playwright_lock.TargetNotFound)."""
-    header = page.get_by_text("로그인", exact=True).filter(visible=True).first
-    try:
-        header.click(no_wait_after=True, timeout=HEADER_WAIT * 1000)
-        return
-    except playwright_lock.TargetNotFound:
-        print(f"STEP 로그인: 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않아 로그인 화면 주소로 바로 엽니다", flush=True)
-    page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    deadline = time.monotonic() + LOGIN_PAGE_WAIT
-    while time.monotonic() < deadline:
-        if on_login_page(page):
+    2026-12-19 헤드리스 Chrome 실측(로그인 정보 없이): 새 창에서 첫 화면을 열면 5초까지 빈 화면이고 7초쯤
+    `menuCd=index3`로 바뀌며 머리글 `#mf_wfHeader_group1503`(「로그인」)이 보인다. 전체 로그인 화면은 주소가 바뀌지
+    않고 머리글을 눌러야만 뜬다(「아이디 로그인」 `a[role=button]#mf_txppWframe_anchor15`). 세목 메뉴 주소를
+    로그아웃 상태로 열면 로그인 화면이 아니라 메뉴 화면이 뜨므로(같은 실측) 그 주소로 우회하지 않는다.
+    Chrome 재시작 직후 머리글을 못 찾으면 잠금이 원인을 「제출 단추일 수 있음」으로 가렸다(playwright_lock.TargetNotFound)."""
+    for attempt in range(2):
+        header = page.get_by_text("로그인", exact=True).filter(visible=True).first
+        try:
+            header.click(no_wait_after=True, timeout=HEADER_WAIT * 1000)
             return
-        page.wait_for_timeout(500)
+        except playwright_lock.TargetNotFound:
+            if attempt:
+                break
+            print(f"STEP 로그인: 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않아 첫 화면을 새로 엽니다", flush=True)
+            page.goto(MAIN_URL, wait_until="domcontentloaded")
     raise LoginScreenNotFound(
-        f"머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않았고, 로그인 화면 주소로 가도 「아이디 로그인」 탭이 "
-        f"{LOGIN_PAGE_WAIT:.0f}초 안에 보이지 않습니다. 아이디·비밀번호는 넣지 않았습니다. 전용 Chrome 화면을 확인하세요.")
+        f"첫 화면을 새로 열어도 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않습니다. "
+        "아이디·비밀번호는 넣지 않았습니다. 전용 Chrome 화면(안내 창·빈 화면·인터넷)을 확인하세요.")
 
 
 TAB_TRIES, TAB_WAIT = 6, 3.0  # 「아이디 로그인」 탭을 누르는 횟수와 한 번에 아이디 칸을 기다리는 초

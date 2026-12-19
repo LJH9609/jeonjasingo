@@ -126,27 +126,30 @@ def test_submit_button_that_appears_late_is_still_locked(page):
 
 
 HOME = """<!doctype html><meta charset="utf-8"><body><div id="header"><a style="display:none">로그인</a></div>"""
-LOGIN_SCREEN = """<!doctype html><meta charset="utf-8"><body>
-<button onclick="document.getElementById('ids').style.display='block'">아이디 로그인</button>
+READY = """<!doctype html><meta charset="utf-8"><body>
+<a id="mf_wfHeader_group1503" href="javascript:void(0)" onclick="document.getElementById('box').style.display='block'">로그인</a>
+<div id="box" style="display:none"><a role="button" onclick="document.getElementById('ids').style.display='block'">아이디 로그인</a>
 <div id="ids" style="display:none"><input id="x_iptUserId"><input id="x_iptUserPw" type="password">
-<button onclick="window.done = true">로그인</button></div>"""
+<button onclick="window.done = true">로그인</button></div></div>"""
 
 
-def test_login_falls_back_to_the_login_page_address(page, monkeypatch, capsys):
-    """가짜 홈택스(page.route로 가로챔, 인터넷 접속 없음)에서 머리글이 없으면 로그인 화면 주소로 넘어간다."""
+def test_login_reopens_the_first_screen_when_the_header_is_missing(page, monkeypatch, capsys):
+    """가짜 홈택스(page.route로 가로챔, 인터넷 접속 없음): 첫 화면에 머리글이 없으면 한 번 새로 열고 이어 간다."""
     from hometax import login
+    served = []
 
     def fake(route):
         url = route.request.url
         if not url.startswith("https://hometax.go.kr/"):
             return route.abort()
-        route.fulfill(content_type="text/html; charset=utf-8", body=LOGIN_SCREEN if "tm3lIdx" in url else HOME)
+        served.append(url)
+        route.fulfill(content_type="text/html; charset=utf-8", body=HOME if len(served) == 1 else READY)
     page.route("**/*", fake)
     monkeypatch.setattr(login, "HEADER_WAIT", 1.0)
     try:
         page.goto(login.MAIN_URL)
         login._open_id_login(page, "synthetic-user", "synthetic-password")
-        assert page.url == login.LOGIN_URL and page.evaluate("window.done === true")
-        assert "로그인 화면 주소로 바로" in capsys.readouterr().out
+        assert served == [login.MAIN_URL] * 2 and page.evaluate("window.done === true")
+        assert "첫 화면을 새로 엽니다" in capsys.readouterr().out
     finally:
         page.unroute("**/*")

@@ -108,12 +108,15 @@ def mask_screen_text(text: str) -> str:
 
 
 def snapshot(page, label: str) -> Path | None:
-    """멈춘 화면의 스크린샷과 가린 글자 일부를 실행 기록에 남긴다. 기록 중이 아니거나 실패하면 조용히 넘어간다.
+    """멈춘 화면의 스크린샷과 가린 글자 일부를 실행 기록 폴더에 남긴다. 실패하면 조용히 넘어간다.
 
-    스크린샷은 기록 파일과 같은 로컬 폴더에만 둔다(기록과 같이 최근 KEEP개). 입력칸 값은 글자로 읽지 않는다(innerText)."""
-    if not _active:
-        return None
+    기록 중이면 기록 파일에 한 줄을 쓰고, 아니면(login()을 직접 부른 경우) 같은 내용을 옆 .txt에 쓴다.
+    파일은 로컬 기록 폴더에만 두고 최근 KEEP개만 남긴다. 입력칸 값은 글자로 읽지 않는다(innerText)."""
     directory = folder()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
     stamp = time.strftime("%Y%m%d-%H%M%S")
     shot: Path | None = directory / f"{stamp}-{label}.png"
     try:
@@ -129,11 +132,20 @@ def snapshot(page, label: str) -> Path | None:
         url = str(page.url).split("?")[0]
     except Exception:
         url = ""
-    print(f"STEP 기록: 멈춘 화면 {shot.name if shot else '없음'} · 주소 {url} · 글자 「{mask_screen_text(text)[:TEXT_LIMIT]}」",
-          flush=True)
-    for old in sorted(directory.glob("*.png"))[:-KEEP]:
+    line = f"멈춘 화면 {shot.name if shot else '없음'} · 주소 {url} · 글자 「{mask_screen_text(text)[:TEXT_LIMIT]}」"
+    if _active:
+        print(f"STEP 기록: {line}", flush=True)
+    else:
+        note = directory / f"{stamp}-{label}.txt"
         try:
-            old.unlink()
+            note.write_text(f"{time.strftime('%H:%M:%S')} {line}\n", encoding="utf-8")
+            print(f"STEP 기록: 멈춘 화면을 {directory}에 남겼습니다({note.name})", flush=True)
         except OSError:
             pass
+    for pattern in ("*.png", "*.txt"):
+        for old in sorted(directory.glob(pattern))[:-KEEP]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
     return shot
