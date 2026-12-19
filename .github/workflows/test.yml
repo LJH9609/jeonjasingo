@@ -16,6 +16,8 @@
 #     test_receipt_recovery_uses_the_selected_tax_menu
 #     test_receipt_number_is_recorded_before_saving_pdfs
 #     test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
+#   tests/test_submit_guard.py::test_auto_submit_without_the_user_stops_before_any_click_or_record도
+#   같은 checkpoint.locked()를 거친다(2026-12-19 추가).
 #   이 시험들은 Windows에서 `python -m pytest -q`로 계속 확인한다.
 name: tests
 
@@ -58,6 +60,7 @@ jobs:
           --deselect tests/test_hometax_guards.py::test_receipt_recovery_uses_the_selected_tax_menu
           --deselect tests/test_hometax_guards.py::test_receipt_number_is_recorded_before_saving_pdfs
           --deselect tests/test_hometax_guards.py::test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission
+          --deselect tests/test_submit_guard.py::test_auto_submit_without_the_user_stops_before_any_click_or_record
 
   node:
     runs-on: ubuntu-latest

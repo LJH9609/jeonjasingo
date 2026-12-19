@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import submit_guard
+from submit_guard import playwright_lock
 
 from . import credentials, popups, runlog
 from .browser import MAIN_URL, hometax_page
@@ -66,6 +67,39 @@ def _unpack_credentials(loaded: Any) -> credentials.HometaxCredentials:
         source="legacy",
         vault=None,
     )
+
+
+HEADER_STABLE = 1.5  # 머리글 상태가 이만큼 계속 같아야 판정한다(초)
+
+
+def _header_now(page) -> str:
+    if page.get_by_text("로그아웃", exact=True).filter(visible=True).count():
+        return "in"
+    if _cert_password(page) is not None:
+        return "cert"
+    if page.get_by_text("로그인", exact=True).filter(visible=True).count():
+        return "out"
+    return ""
+
+
+def wait_header(page, timeout: float | None = None) -> str:
+    """머리글이 그려져 HEADER_STABLE초 동안 같은 상태일 때 돌려준다: "in"(「로그아웃」)·"out"(「로그인」)·"cert"(인증서 창)·"unknown".
+
+    2026-12-19: 이미 로그인된 전용 Chrome에서 domcontentloaded 직후 머리글이 그려지기 전에 판정해 「로그인 안 됨」으로
+    보고, 로그인 상태 화면에서 머리글 「로그인」을 60초 기다리다 멈췄다(기록 20261219-203604-login, 머리글은 「로그아웃」).
+    같은 날 헤드리스 실측(로그아웃 상태 새 창): 6.7초쯤 머리글이 처음 그려질 때 0.1초 동안 「로그아웃」이 보였다가
+    주소가 menuCd=index3로 바뀌며 「로그인」으로 바뀐다. 그래서 처음 보인 글자로 판정하지 않고 잠시 계속 같은지 본다."""
+    deadline = time.monotonic() + (HEADER_WAIT if timeout is None else timeout)
+    seen, since = "", time.monotonic()
+    while True:
+        now = _header_now(page)
+        if now != seen:
+            seen, since = now, time.monotonic()
+        elif now and time.monotonic() - since >= HEADER_STABLE:
+            return now
+        if time.monotonic() >= deadline:
+            return seen or "unknown"
+        page.wait_for_timeout(250)
 
 
 def is_logged_in(page) -> bool:
@@ -138,7 +172,7 @@ def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = Non
     # 같은 문구의 숨은 제목이 있어 실제 버튼 역할로 구별한다.
     tab = page.get_by_role("button", name="아이디 로그인", exact=True)
     if not on_login_page(page):
-        page.get_by_text("로그인", exact=True).filter(visible=True).first.click(no_wait_after=True)
+        _open_login_screen(page)
     _show_id_form(page, tab, tries)
     page.locator("input[id$='_iptUserId']:visible").first.fill(user_id)
     pw_field = page.locator("input[id$='_iptUserPw']:visible").first
@@ -149,6 +183,36 @@ def _open_id_login(page, user_id: str, password: Any, *, tries: int | None = Non
     # 로그인 뒤 메인 화면의 장시간 연결 때문에 클릭 자체가 시간 초과여도
     # 로그인은 성공한 경우가 있었다. 완료는 아래 상태 폴링으로 판단한다.
     submit.click(no_wait_after=True)
+
+
+HEADER_WAIT = 30.0  # 머리글 「로그인」을 기다리는 초(한 번 새로 연 뒤에도 같은 만큼)
+
+
+class LoginScreenNotFound(RuntimeError):
+    """첫 화면을 새로 열어도 머리글 「로그인」이 보이지 않았다. 아이디·비밀번호는 넣지 않았다."""
+
+
+def _open_login_screen(page) -> None:
+    """머리글 「로그인」을 누른다. HEADER_WAIT초 안에 안 보이면 첫 화면을 한 번 새로 열고 다시 기다린다.
+
+    2026-12-19 헤드리스 Chrome 실측(로그인 정보 없이): 새 창에서 첫 화면을 열면 5초까지 빈 화면이고 7초쯤
+    `menuCd=index3`로 바뀌며 머리글 `#mf_wfHeader_group1503`(「로그인」)이 보인다. 전체 로그인 화면은 주소가 바뀌지
+    않고 머리글을 눌러야만 뜬다(「아이디 로그인」 `a[role=button]#mf_txppWframe_anchor15`). 세목 메뉴 주소를
+    로그아웃 상태로 열면 로그인 화면이 아니라 메뉴 화면이 뜨므로(같은 실측) 그 주소로 우회하지 않는다.
+    Chrome 재시작 직후 머리글을 못 찾으면 잠금이 원인을 「제출 단추일 수 있음」으로 가렸다(playwright_lock.TargetNotFound)."""
+    for attempt in range(2):
+        header = page.get_by_text("로그인", exact=True).filter(visible=True).first
+        try:
+            header.click(no_wait_after=True, timeout=HEADER_WAIT * 1000)
+            return
+        except playwright_lock.TargetNotFound:
+            if attempt:
+                break
+            print(f"STEP 로그인: 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않아 첫 화면을 새로 엽니다", flush=True)
+            page.goto(MAIN_URL, wait_until="domcontentloaded")
+    raise LoginScreenNotFound(
+        f"첫 화면을 새로 열어도 머리글 「로그인」이 {HEADER_WAIT:.0f}초 안에 보이지 않습니다. "
+        "아이디·비밀번호는 넣지 않았습니다. 전용 Chrome 화면(안내 창·빈 화면·인터넷)을 확인하세요.")
 
 
 TAB_TRIES, TAB_WAIT = 6, 3.0  # 「아이디 로그인」 탭을 누르는 횟수와 한 번에 아이디 칸을 기다리는 초
@@ -307,11 +371,16 @@ def login(*, vault: Any = None) -> str:
     print("STEP 로그인: 전용 Chrome 연결", flush=True)
     with hometax_page() as page:
         page.wait_for_load_state("domcontentloaded")
-        if is_logged_in(page):
+        header = wait_header(page)  # 머리글이 그려지기 전에 판정하지 않는다(2026-12-19)
+        if header == "in" or is_logged_in(page):
             return "이미 로그인되어 있습니다."
-        if _cert_password(page) is None:
+        if header != "cert" and _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
-            _enter_id_login(page, creds.user_id, creds.password)
+            try:
+                _enter_id_login(page, creds.user_id, creds.password)
+            except Exception:
+                runlog.snapshot(page, "login")  # 멈춘 화면(스크린샷·가린 글자 일부)을 실행 기록에 남긴다
+                raise
         # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
         # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않고 금고에 auth_rejected를 보고한다.
         alerts: list[str] = []

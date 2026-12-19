@@ -94,3 +94,94 @@ def test_user_yes_unlocks_only_inside_the_block(page, user_says_yes):
     with pytest.raises(submit_guard.SubmitBlocked):
         page.locator("#send").click(timeout=2000)
     assert hits(page) == ["send"]
+
+
+# --- 누를 요소가 없을 때(2026-12-19 Chrome 재시작 직후 머리글 「로그인」을 못 찾고 「제출 단추일 수 있음」으로 멈춤) ---
+
+LATE = """<!doctype html><meta charset="utf-8"><body>
+<a id="hidden_login" style="display:none" onclick="window.hits.push('hidden')">로그인</a>
+<script>window.hits = [];
+setTimeout(() => { const b = document.createElement('input'); b.type = 'button'; b.id = 'late_send';
+  b.value = '신고서 제출하기'; b.onclick = () => window.hits.push('late'); document.body.appendChild(b); }, 300);
+</script>"""
+
+
+def test_missing_element_is_not_found_not_a_submit_lock(page):
+    page.set_content(LATE)
+    target = page.get_by_text("로그인", exact=True).filter(visible=True).first
+    with pytest.raises(playwright_lock.TargetNotFound) as found:
+        target.click(timeout=1000, no_wait_after=True)
+    assert not isinstance(found.value, submit_guard.SubmitBlocked)
+    assert "로그인" in str(found.value)
+
+
+def test_submit_button_that_appears_late_is_still_locked(page):
+    page.set_content(LATE)
+    with pytest.raises(submit_guard.SubmitBlocked):
+        page.locator("#late_send").click(timeout=3000)
+    with pytest.raises(submit_guard.SubmitBlocked):  # 여러 개라 하나로 못 읽는 경우도 계속 막는다
+        page.set_content(PAGE + '<input type="button" value="전자파일 제출하기">')
+        page.get_by_text("전자파일 제출하기").click(timeout=1000)
+    assert hits(page) == []
+
+
+HOME = """<!doctype html><meta charset="utf-8"><body><div id="header"><a style="display:none">로그인</a></div>"""
+READY = """<!doctype html><meta charset="utf-8"><body>
+<a id="mf_wfHeader_group1503" href="javascript:void(0)" onclick="document.getElementById('box').style.display='block'">로그인</a>
+<div id="box" style="display:none"><a role="button" onclick="document.getElementById('ids').style.display='block'">아이디 로그인</a>
+<div id="ids" style="display:none"><input id="x_iptUserId"><input id="x_iptUserPw" type="password">
+<button onclick="window.done = true">로그인</button></div></div>"""
+
+
+def test_login_reopens_the_first_screen_when_the_header_is_missing(page, monkeypatch, capsys):
+    """가짜 홈택스(page.route로 가로챔, 인터넷 접속 없음): 첫 화면에 머리글이 없으면 한 번 새로 열고 이어 간다."""
+    from hometax import login
+    served = []
+
+    def fake(route):
+        url = route.request.url
+        if not url.startswith("https://hometax.go.kr/"):
+            return route.abort()
+        served.append(url)
+        route.fulfill(content_type="text/html; charset=utf-8", body=HOME if len(served) == 1 else READY)
+    page.route("**/*", fake)
+    monkeypatch.setattr(login, "HEADER_WAIT", 1.0)
+    try:
+        page.goto(login.MAIN_URL)
+        login._open_id_login(page, "synthetic-user", "synthetic-password")
+        assert served == [login.MAIN_URL] * 2 and page.evaluate("window.done === true")
+        assert "첫 화면을 새로 엽니다" in capsys.readouterr().out
+    finally:
+        page.unroute("**/*")
+
+
+LOGGED_OUT_FLICKER = """<!doctype html><meta charset="utf-8"><body><div id="hd"></div>
+<script>setTimeout(() => { document.getElementById('hd').innerHTML = '<a id="mf_wfHeader_group1503">로그아웃</a>';
+  setTimeout(() => { document.getElementById('mf_wfHeader_group1503').textContent = '로그인'; }, 100); }, 800);</script>"""
+LOGGED_IN_LATE = """<!doctype html><meta charset="utf-8"><body><div id="hd"></div>
+<script>setTimeout(() => { document.getElementById('hd').innerHTML =
+  '<span>가상사용자</span> <a>회원정보조회</a> <a id="mf_wfHeader_group1503">로그아웃</a>'; }, 1500);</script>"""
+
+
+def test_logged_in_header_drawn_late_is_not_taken_as_logged_out(page, monkeypatch):
+    """이미 로그인된 화면의 머리글이 늦게 그려져도 「이미 로그인」으로 끝내고 아무것도 누르지 않는다(2026-12-19)."""
+    from contextlib import contextmanager
+
+    from hometax import login
+
+    @contextmanager
+    def fake_hometax():
+        yield page
+
+    page.set_content(LOGGED_IN_LATE)
+    monkeypatch.setattr(login, "hometax_page", fake_hometax)
+    monkeypatch.setattr(login.credentials, "load", lambda **kw: ("synthetic-user", "synthetic-password"))
+    monkeypatch.setattr(login, "_enter_id_login", lambda *a: pytest.fail("로그인 상태에서 아이디 로그인을 시작함"))
+    assert login.login() == "이미 로그인되어 있습니다."
+
+
+def test_logout_text_flashing_while_the_header_is_drawn_is_read_as_logged_out(page):
+    """홈택스 첫 화면처럼 머리글이 잠깐 「로그아웃」으로 그려졌다가 「로그인」으로 바뀌면 로그아웃 상태다(2026-12-19 실측)."""
+    from hometax import login
+    page.set_content(LOGGED_OUT_FLICKER)
+    assert login.wait_header(page, timeout=10) == "out"

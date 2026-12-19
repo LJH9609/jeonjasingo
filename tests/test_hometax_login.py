@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from hometax import login
@@ -258,3 +260,141 @@ def test_settling_waits_for_the_files_of_the_first_screen(monkeypatch):
     monkeypatch.setattr(Page, 'wait_for_timeout', lambda self, ms: clock.__setitem__(0, clock[0] + ms / 1000))
     login._wait_settled(Page(), waiting)
     assert clock[0] == pytest.approx(login.SETTLE_MAX)
+
+
+# --- 머리글 「로그인」이 안 보이면 로그인 화면 주소로 바로 가기 (2026-12-19 Chrome 재시작 직후 두 번 멈춤) ---
+
+from submit_guard import playwright_lock  # noqa: E402
+
+
+class NoHeaderScreen(Screen):
+    """첫 화면에 머리글 「로그인」이 보이지 않는다. header_after_reload이면 새로 연 뒤에는 보인다."""
+
+    def __init__(self, header_after_reload=True):
+        super().__init__()
+        self.header_after_reload, self.went = header_after_reload, False
+
+    def get_by_role(self, role, *, name, exact):
+        control = super().get_by_role(role, name=name, exact=exact)
+        if name == '아이디 로그인':
+            control.visible = any(n == '머리글 눌림' for n, _ in self.events)
+        return control
+
+    def get_by_text(self, text, *, exact):
+        assert text == '로그인' and exact
+        screen = self
+
+        class Header(Control):
+            def click(self, **kwargs):
+                screen.events.append(('머리글', kwargs))
+                if not (screen.went and screen.header_after_reload):
+                    raise playwright_lock.TargetNotFound('누를 요소를 찾지 못했습니다(화면에 없음, 제출 잠금 아님)')
+                screen.events.append(('머리글 눌림', None))
+        return Header(screen.events, '머리글')
+
+    def goto(self, url, **kwargs):
+        self.events.append(('goto', url))
+        self.went = True
+
+
+def test_missing_header_reopens_the_first_screen_once(capsys):
+    page = NoHeaderScreen()
+    login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    header = [kw for name, kw in page.events if name == '머리글']
+    assert header == [{'no_wait_after': True, 'timeout': login.HEADER_WAIT * 1000}] * 2
+    assert [e for e in page.events if e[0] == 'goto'] == [('goto', login.MAIN_URL)]
+    assert names(page).index('goto') < names(page).index('머리글 눌림') < names(page).index('아이디 로그인')
+    assert page.events[-1] == ('로그인', {'no_wait_after': True})
+    assert '첫 화면을 새로 엽니다' in capsys.readouterr().out
+
+
+def test_header_missing_after_reopening_stops_before_typing():
+    page = NoHeaderScreen(header_after_reload=False)
+    with pytest.raises(login.LoginScreenNotFound, match='아이디·비밀번호는 넣지 않았습니다'):
+        login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    assert names(page).count('goto') == 1 and names(page).count('머리글') == 2
+    assert '아이디 로그인' not in names(page) and not any('ipt' in name for name in names(page))
+
+
+def test_submit_lock_is_not_swallowed_by_the_header_fallback():
+    page = NoHeaderScreen()
+
+    class Blocked(Control):
+        def click(self, **kwargs):
+            raise login.submit_guard.SubmitBlocked('제출 계열')
+    page.get_by_text = lambda *a, **k: Blocked(page.events, '머리글')
+    with pytest.raises(login.submit_guard.SubmitBlocked):
+        login._open_id_login(page, 'synthetic-user', 'synthetic-password')
+    assert 'goto' not in names(page)
+
+
+def test_failed_login_leaves_a_masked_screen_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(login.runlog, 'folder', lambda: tmp_path)
+
+    class Body:
+        def inner_text(self, timeout=None):
+            return ('홍길동 회원정보조회 로그아웃 홍길동 님 홍길동님께 추천 홈택스 로그인 900101-1234567 사업자 123-45-67890 전화 010-1234-5678 '
+                    'someone@example.test 납부세액 1,234,000원')
+
+    class Shot:
+        url = 'https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml&secret=1'
+
+        def screenshot(self, path, timeout=None):
+            Path(path).write_bytes(b'png')
+
+        def locator(self, selector):
+            assert selector == 'body'
+            return Body()
+
+    with login.runlog.recording('login') as log:
+        login.runlog.snapshot(Shot(), 'login')
+    for file in list(tmp_path.glob('*-login.png')):
+        file.unlink()
+    login.runlog.snapshot(Shot(), 'direct')  # login()을 기록 없이 직접 불러도 남는다
+    assert list(tmp_path.glob('*-direct.png'))
+    for text in (log.read_text(encoding='utf-8'), next(tmp_path.glob('*-direct.txt')).read_text(encoding='utf-8')):
+        assert '멈춘 화면' in text and '홈택스 로그인' in text and 'secret' not in text
+        for number in ('900101', '1234567', '67890', '5678', '1,234,000', 'someone@', '홍길동'):
+            assert number not in text
+
+
+
+# --- 머리글이 그려지기 전에 로그인 여부를 판정하지 않기 (2026-12-19 기록 20261219-203604-login) ---
+
+class LateHeader:
+    """확인할 때마다 0.25초가 지나는 화면. sequence[i]가 i번째 확인 때 보이는 머리글 글자다(끝나면 마지막 값)."""
+
+    def __init__(self, sequence, clock):
+        self.sequence, self.clock, self.i = sequence, clock, 0
+
+    def frame(self, name):
+        return None
+
+    def wait_for_timeout(self, ms):
+        self.i += 1
+        self.clock[0] += ms / 1000
+
+    def get_by_text(self, text, *, exact):
+        shown = self.sequence[min(self.i, len(self.sequence) - 1)]
+        return Control([], text, count=int(text == shown))
+
+
+def header(monkeypatch, sequence, timeout=60):
+    clock = [0.0]
+    monkeypatch.setattr(login.time, 'monotonic', lambda: clock[0])
+    return login.wait_header(LateHeader(sequence, clock), timeout=timeout), clock[0]
+
+
+@pytest.mark.parametrize('shown, state', [('로그아웃', 'in'), ('로그인', 'out')])
+def test_header_state_waits_until_the_header_is_drawn(monkeypatch, shown, state):
+    state_seen, waited = header(monkeypatch, [''] * 8 + [shown])
+    assert state_seen == state and waited >= 2 + login.HEADER_STABLE
+
+
+def test_brief_logout_text_while_the_header_is_drawn_is_not_taken_as_logged_in(monkeypatch):
+    # 2026-12-19 헤드리스 실측: 로그아웃 상태 첫 화면도 머리글이 그려지는 0.1초 동안 「로그아웃」이 보인다
+    assert header(monkeypatch, [''] * 8 + ['로그아웃', '로그인'])[0] == 'out'
+
+
+def test_header_state_gives_up_after_the_wait(monkeypatch):
+    assert header(monkeypatch, ['없음'], timeout=5) == ('unknown', 5.0)

@@ -707,6 +707,7 @@ def test_hometax_login_flow_reports_success_and_post_sign_cert_rejection(tmp_pat
 
     monkeypatch.setattr(hometax_login, "hometax_page", _fake_browser)
     monkeypatch.setattr(hometax_login, "is_logged_in", lambda page: False)
+    monkeypatch.setattr(hometax_login, "wait_header", lambda page: "out")
     monkeypatch.setattr(hometax_login, "_cert_password", lambda page: None)
     monkeypatch.setattr(hometax_login, "_open_id_login", lambda page, uid, pw: None)
     monkeypatch.setattr(hometax_login, "_wait_cert_closed", lambda page: None)

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
 import traceback
@@ -92,3 +93,62 @@ def exception() -> None:
         tee = _active[-1]
         tee.file.write(credentials.mask_text(traceback.format_exc()))
         tee.file.flush()
+
+
+TEXT_LIMIT = 300  # 실행 기록에 남기는 화면 글자 수
+_NUMBERS = re.compile(r"\d[\d\-*.,/ ]{2,}\d|\d{3,}")  # 주민·사업자·전화·계좌번호와 금액(세 자리 이상 숫자)
+# 로그인 상태 머리글의 「성명 회원정보조회」와 본문의 「성명 님」·「성명님께」(2026-12-19 기록에 성명이 남았다)
+_NAME = re.compile(r"[가-힣A-Za-z]{2,20}(\s*(?:님|회원정보조회))")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def mask_screen_text(text: str) -> str:
+    """화면 글자를 기록용으로 가린다. 비밀값(credentials.mask_text)에 더해 세 자리 이상 숫자 묶음·전자우편·「님」·「회원정보조회」 앞 성명을 지운다."""
+    masked = credentials.mask_text(" ".join(str(text or "").split()))
+    masked = _EMAIL.sub("[전자우편]", masked)
+    masked = _NAME.sub(r"[이름]\1", masked)
+    return _NUMBERS.sub("[번호]", masked)
+
+
+def snapshot(page, label: str) -> Path | None:
+    """멈춘 화면의 스크린샷과 가린 글자 일부를 실행 기록 폴더에 남긴다. 실패하면 조용히 넘어간다.
+
+    기록 중이면 기록 파일에 한 줄을 쓰고, 아니면(login()을 직접 부른 경우) 같은 내용을 옆 .txt에 쓴다.
+    파일은 로컬 기록 폴더에만 두고 최근 KEEP개만 남긴다. 입력칸 값은 글자로 읽지 않는다(innerText)."""
+    directory = folder()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    shot: Path | None = directory / f"{stamp}-{label}.png"
+    try:
+        page.screenshot(path=str(shot), timeout=5000)
+    except Exception as exc:
+        print(f"STEP 기록: 화면 저장 실패({type(exc).__name__})", flush=True)
+        shot = None
+    try:
+        text = page.locator("body").inner_text(timeout=3000)
+    except Exception as exc:
+        text = f"(화면 글자를 읽지 못함: {type(exc).__name__})"
+    try:
+        url = str(page.url).split("?")[0]
+    except Exception:
+        url = ""
+    line = f"멈춘 화면 {shot.name if shot else '없음'} · 주소 {url} · 글자 「{mask_screen_text(text)[:TEXT_LIMIT]}」"
+    if _active:
+        print(f"STEP 기록: {line}", flush=True)
+    else:
+        note = directory / f"{stamp}-{label}.txt"
+        try:
+            note.write_text(f"{time.strftime('%H:%M:%S')} {line}\n", encoding="utf-8")
+            print(f"STEP 기록: 멈춘 화면을 {directory}에 남겼습니다({note.name})", flush=True)
+        except OSError:
+            pass
+    for pattern in ("*.png", "*.txt"):
+        for old in sorted(directory.glob(pattern))[:-KEEP]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return shot

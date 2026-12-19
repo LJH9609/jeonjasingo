@@ -2,7 +2,7 @@
 
 누르기 직전에 그 요소의 글자(글자·value·title·aria-label·alt)와 요소가 든 창(WebSquare 알림 등)의 글자를 읽어
 `submit_guard.check`에 넘긴다. 제출 계열이면 사용자 확인 블록 밖에서는 `SubmitBlocked`로 멈춘다. 글자를 읽지
-못하면 누르지 않고 멈춘다(막는 쪽). 브라우저 확인 창(Dialog.accept)도 문구로 같은 판정을 한다.
+못하면 누르지 않고 멈춘다(막는 쪽). 다만 기다려도 요소가 하나도 없으면 `TargetNotFound`(제출 잠금 아님)로 알린다. 브라우저 확인 창(Dialog.accept)도 문구로 같은 판정을 한다.
 
 인증서 선택창(홈택스 dscert·위택스 cxsignIfr 프레임) 안은 판정하지 않는다(로그인 서명은 허용,
 2026-12-18 감독 승인. 인증서 줄 글자로 로그인이 막히지 않게). 로그인 뒤의 제출 서명은 `hometax.login._sign(purpose="submit")`이 따로 막는다. `evaluate("e => e.click()")`처럼 페이지 스크립트로 누르는
@@ -25,20 +25,55 @@ LABEL_JS = """e => {
 _CLICK_KEYS = {"Enter", "NumpadEnter", " ", "Space"}
 
 
-def _read(target) -> tuple[str, str]:
+class TargetNotFound(TimeoutError):
+    """누를 요소가 기다리는 동안 화면에 없었다(제출 잠금이 아니다). 기존 `except TimeoutError` 처리에도 걸린다.
+
+    2026-12-19: Chrome을 새로 띄운 직후 머리글 「로그인」이 30초 동안 안 보여 글자 읽기가 시간 초과로 끝났는데,
+    「글자를 읽지 못함(제출 단추일 수 있음)」으로 나와 실제 원인이 가려졌다. 요소가 하나도 없을 때만 이 오류로 낸다."""
+
+
+def _selector(target) -> str:
+    text = repr(target)
+    start = text.find("selector=")
+    return (text[start + len("selector="):].rstrip(">") if start >= 0 else text)[:120]
+
+
+def _read(target, timeout: float | None = None) -> tuple[str, str]:
+    """요소 글자와 든 창 글자를 읽는다. Locator는 요소가 붙을 때까지 timeout(밀리초, 없으면 Playwright 기본)만 기다린다.
+
+    기다려도 요소가 하나도 없으면 `TargetNotFound`. 요소가 있는데 못 읽거나(여러 개·떨어져 나감 등) 확인할 수 없으면
+    지금처럼 누르지 않고 `SubmitBlocked`로 막는다."""
     try:
-        own, box = target.evaluate(LABEL_JS)
+        if timeout is not None and _is_locator(target):
+            own, box = target.evaluate(LABEL_JS, timeout=timeout)
+        else:
+            own, box = target.evaluate(LABEL_JS)
     except submit_guard.SubmitBlocked:
         raise
     except Exception as exc:
+        if _is_locator(target) and type(exc).__name__ == "TimeoutError" and _count(target) == 0:
+            raise TargetNotFound(
+                f"누를 요소를 찾지 못했습니다(화면에 없음, 제출 잠금 아님): {_selector(target)}") from None
         raise submit_guard.SubmitBlocked(
             f"누를 요소의 글자를 읽지 못해 누르지 않았습니다(제출 단추일 수 있어 막습니다): {type(exc).__name__}") from None
     return str(own or ""), str(box or "")
 
 
-def guard(target) -> None:
-    """target(Locator·ElementHandle)을 누르기 전에 부른다."""
-    submit_guard.check(*_read(target))
+def _is_locator(target) -> bool:
+    return hasattr(target, "count") and hasattr(target, "filter")
+
+
+def _count(target) -> int:
+    """요소 수. 세지 못하면 -1(없다고 보지 않는다 → 막는 쪽)."""
+    try:
+        return int(target.count())
+    except Exception:
+        return -1
+
+
+def guard(target, timeout: float | None = None) -> None:
+    """target(Locator·ElementHandle)을 누르기 전에 부른다. timeout은 누르는 호출에 준 값(밀리초)."""
+    submit_guard.check(*_read(target, timeout))
 
 
 def install() -> None:
@@ -54,7 +89,7 @@ def install() -> None:
         original = getattr(cls, name)
 
         def method(self, *args, **kwargs):
-            guard(self)
+            guard(self, kwargs.get("timeout"))
             return original(self, *args, **kwargs)
         method.__wrapped__ = original
         setattr(cls, name, method)
@@ -68,7 +103,7 @@ def install() -> None:
 
         def press(self, key, *args, _original=original_press, **kwargs):
             if key in _CLICK_KEYS:
-                guard(self)
+                guard(self, kwargs.get("timeout"))
             return _original(self, key, *args, **kwargs)
         cls.press = press
 
@@ -76,7 +111,7 @@ def install() -> None:
 
         def dispatch_event(self, type, *args, _original=original_dispatch, **kwargs):
             if str(type).lower() in ("click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup"):
-                guard(self)
+                guard(self, kwargs.get("timeout"))
             return _original(self, type, *args, **kwargs)
         cls.dispatch_event = dispatch_event
 
@@ -85,7 +120,7 @@ def install() -> None:
             original = getattr(cls, name)
 
             def method(self, selector, *args, _original=original, **kwargs):
-                guard(self.locator(selector))
+                guard(self.locator(selector), kwargs.get("timeout"))
                 return _original(self, selector, *args, **kwargs)
             setattr(cls, name, method)
 
@@ -93,7 +128,7 @@ def install() -> None:
 
         def press(self, selector, key, *args, _original=original_press, **kwargs):
             if key in _CLICK_KEYS:
-                guard(self.locator(selector))
+                guard(self.locator(selector), kwargs.get("timeout"))
             return _original(self, selector, key, *args, **kwargs)
         cls.press = press
 
@@ -101,7 +136,7 @@ def install() -> None:
 
         def dispatch_event(self, selector, type, *args, _original=original_dispatch, **kwargs):
             if str(type).lower() in ("click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup"):
-                guard(self.locator(selector))
+                guard(self.locator(selector), kwargs.get("timeout"))
             return _original(self, selector, type, *args, **kwargs)
         cls.dispatch_event = dispatch_event
 
