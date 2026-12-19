@@ -153,3 +153,35 @@ def test_login_reopens_the_first_screen_when_the_header_is_missing(page, monkeyp
         assert "첫 화면을 새로 엽니다" in capsys.readouterr().out
     finally:
         page.unroute("**/*")
+
+
+LOGGED_OUT_FLICKER = """<!doctype html><meta charset="utf-8"><body><div id="hd"></div>
+<script>setTimeout(() => { document.getElementById('hd').innerHTML = '<a id="mf_wfHeader_group1503">로그아웃</a>';
+  setTimeout(() => { document.getElementById('mf_wfHeader_group1503').textContent = '로그인'; }, 100); }, 800);</script>"""
+LOGGED_IN_LATE = """<!doctype html><meta charset="utf-8"><body><div id="hd"></div>
+<script>setTimeout(() => { document.getElementById('hd').innerHTML =
+  '<span>가상사용자</span> <a>회원정보조회</a> <a id="mf_wfHeader_group1503">로그아웃</a>'; }, 1500);</script>"""
+
+
+def test_logged_in_header_drawn_late_is_not_taken_as_logged_out(page, monkeypatch):
+    """이미 로그인된 화면의 머리글이 늦게 그려져도 「이미 로그인」으로 끝내고 아무것도 누르지 않는다(2026-12-19)."""
+    from contextlib import contextmanager
+
+    from hometax import login
+
+    @contextmanager
+    def fake_hometax():
+        yield page
+
+    page.set_content(LOGGED_IN_LATE)
+    monkeypatch.setattr(login, "hometax_page", fake_hometax)
+    monkeypatch.setattr(login.credentials, "load", lambda **kw: ("synthetic-user", "synthetic-password"))
+    monkeypatch.setattr(login, "_enter_id_login", lambda *a: pytest.fail("로그인 상태에서 아이디 로그인을 시작함"))
+    assert login.login() == "이미 로그인되어 있습니다."
+
+
+def test_logout_text_flashing_while_the_header_is_drawn_is_read_as_logged_out(page):
+    """홈택스 첫 화면처럼 머리글이 잠깐 「로그아웃」으로 그려졌다가 「로그인」으로 바뀌면 로그아웃 상태다(2026-12-19 실측)."""
+    from hometax import login
+    page.set_content(LOGGED_OUT_FLICKER)
+    assert login.wait_header(page, timeout=10) == "out"

@@ -69,6 +69,39 @@ def _unpack_credentials(loaded: Any) -> credentials.HometaxCredentials:
     )
 
 
+HEADER_STABLE = 1.5  # 머리글 상태가 이만큼 계속 같아야 판정한다(초)
+
+
+def _header_now(page) -> str:
+    if page.get_by_text("로그아웃", exact=True).filter(visible=True).count():
+        return "in"
+    if _cert_password(page) is not None:
+        return "cert"
+    if page.get_by_text("로그인", exact=True).filter(visible=True).count():
+        return "out"
+    return ""
+
+
+def wait_header(page, timeout: float | None = None) -> str:
+    """머리글이 그려져 HEADER_STABLE초 동안 같은 상태일 때 돌려준다: "in"(「로그아웃」)·"out"(「로그인」)·"cert"(인증서 창)·"unknown".
+
+    2026-12-19: 이미 로그인된 전용 Chrome에서 domcontentloaded 직후 머리글이 그려지기 전에 판정해 「로그인 안 됨」으로
+    보고, 로그인 상태 화면에서 머리글 「로그인」을 60초 기다리다 멈췄다(기록 20261219-203604-login, 머리글은 「로그아웃」).
+    같은 날 헤드리스 실측(로그아웃 상태 새 창): 6.7초쯤 머리글이 처음 그려질 때 0.1초 동안 「로그아웃」이 보였다가
+    주소가 menuCd=index3로 바뀌며 「로그인」으로 바뀐다. 그래서 처음 보인 글자로 판정하지 않고 잠시 계속 같은지 본다."""
+    deadline = time.monotonic() + (HEADER_WAIT if timeout is None else timeout)
+    seen, since = "", time.monotonic()
+    while True:
+        now = _header_now(page)
+        if now != seen:
+            seen, since = now, time.monotonic()
+        elif now and time.monotonic() - since >= HEADER_STABLE:
+            return now
+        if time.monotonic() >= deadline:
+            return seen or "unknown"
+        page.wait_for_timeout(250)
+
+
 def is_logged_in(page) -> bool:
     return page.locator("#mf_wfHeader_group1503").filter(has_text="로그아웃").count() > 0 or \
         page.get_by_text("로그아웃", exact=True).first.is_visible()
@@ -338,9 +371,10 @@ def login(*, vault: Any = None) -> str:
     print("STEP 로그인: 전용 Chrome 연결", flush=True)
     with hometax_page() as page:
         page.wait_for_load_state("domcontentloaded")
-        if is_logged_in(page):
+        header = wait_header(page)  # 머리글이 그려지기 전에 판정하지 않는다(2026-12-19)
+        if header == "in" or is_logged_in(page):
             return "이미 로그인되어 있습니다."
-        if _cert_password(page) is None:
+        if header != "cert" and _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
             try:
                 _enter_id_login(page, creds.user_id, creds.password)

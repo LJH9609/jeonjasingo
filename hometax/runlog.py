@@ -97,13 +97,16 @@ def exception() -> None:
 
 TEXT_LIMIT = 300  # 실행 기록에 남기는 화면 글자 수
 _NUMBERS = re.compile(r"\d[\d\-*.,/ ]{2,}\d|\d{3,}")  # 주민·사업자·전화·계좌번호와 금액(세 자리 이상 숫자)
+# 로그인 상태 머리글의 「성명 회원정보조회」와 본문의 「성명 님」·「성명님께」(2026-12-19 기록에 성명이 남았다)
+_NAME = re.compile(r"[가-힣A-Za-z]{2,20}(\s*(?:님|회원정보조회))")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def mask_screen_text(text: str) -> str:
-    """화면 글자를 기록용으로 가린다. 비밀값(credentials.mask_text)에 더해 세 자리 이상 숫자 묶음과 전자우편을 지운다."""
+    """화면 글자를 기록용으로 가린다. 비밀값(credentials.mask_text)에 더해 세 자리 이상 숫자 묶음·전자우편·「님」·「회원정보조회」 앞 성명을 지운다."""
     masked = credentials.mask_text(" ".join(str(text or "").split()))
     masked = _EMAIL.sub("[전자우편]", masked)
+    masked = _NAME.sub(r"[이름]\1", masked)
     return _NUMBERS.sub("[번호]", masked)
 
 
