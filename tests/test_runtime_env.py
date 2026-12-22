@@ -1,5 +1,4 @@
 """브라우저 조작용 전용 환경(.venv) 찾기·점검: 없거나 맞지 않으면 시작 전에 멈추고, 기본 파이썬으로 넘어가지 않는다."""
-import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -73,28 +72,28 @@ def test_command_from_another_python_runs_once_in_the_environment(env, monkeypat
     ran = []
     monkeypatch.setattr(runtime_env, "in_env", lambda: False)
     monkeypatch.delenv(runtime_env._GUARD_ENV, raising=False)
-    monkeypatch.setattr(runtime_env.subprocess, "run",
-                        lambda command, **kwargs: ran.append((command, kwargs)) or subprocess.CompletedProcess(command, 7))
+    monkeypatch.setattr(runtime_env, "_run_bound", lambda command, env: ran.append((command, env)) or 7)
     assert runtime_env.run_in_env("hometax.login", ["login"]) == 7
     assert ran[0][0] == [str(env), "-u", "-m", "hometax.login", "login"]
-    assert ran[0][1]["env"][runtime_env._GUARD_ENV] == "1"
+    assert ran[0][1][runtime_env._GUARD_ENV] == "1"
     monkeypatch.setenv(runtime_env._GUARD_ENV, "1")  # 다시 실행된 쪽은 또 넘기지 않는다
     assert runtime_env.run_in_env("hometax.login", ["login"]) is None and len(ran) == 1
 
 
 def test_command_inside_the_environment_just_continues(env, monkeypatch):
     monkeypatch.setattr(runtime_env, "in_env", lambda: True)
-    monkeypatch.setattr(runtime_env.subprocess, "run", lambda *args, **kwargs: pytest.fail("다시 실행하면 안 된다"))
+    monkeypatch.setattr(runtime_env, "_run_bound", lambda *args: pytest.fail("다시 실행하면 안 된다"))
     assert runtime_env.run_in_env("hometax.conversion", ["run"]) is None
 
 
 def test_command_stops_before_anything_when_the_environment_is_wrong(env, monkeypatch, capsys):
     monkeypatch.setattr(runtime_env, "in_env", lambda: False)
     monkeypatch.setattr(runtime_env, "_problems_of_env", lambda: ["pywinauto 없음(필요 0.6.9)"])
-    monkeypatch.setattr(runtime_env.subprocess, "run", lambda *args, **kwargs: pytest.fail("아무것도 실행하면 안 된다"))
-    assert runtime_env.run_in_env("wetax.conversion", ["run", "a.Y13"]) == 2
-    out = capsys.readouterr().out
-    assert out.startswith("ERROR ") and "pywinauto 없음" in out and "setup.ps1" in out
+    monkeypatch.setattr(runtime_env, "_run_bound", lambda *args: pytest.fail("아무것도 실행하면 안 된다"))
+    assert runtime_env.run_in_env("wetax.conversion", ["run", "a.Y13"]) == runtime_env.ENV_EXIT
+    said = capsys.readouterr()
+    assert said.out.startswith("ERROR ") and "pywinauto 없음" in said.out and "setup.ps1" in said.out
+    assert said.err.count("\n") == 1 and "pywinauto 없음" in said.err and "setup.ps1" in said.err
 
 
 @pytest.mark.parametrize("module", ENTRY_MODULES)
