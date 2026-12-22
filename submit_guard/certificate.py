@@ -44,7 +44,7 @@ class CertificateNotConfirmed(submit_guard.SubmitBlocked):
     """제출에 쓸 인증서를 사용자가 확인하지 않았다."""
 
 
-# --- DER(X.509) 읽기: 표준 라이브러리만 쓴다(실행용 시스템 Python에 패키지를 더하지 않는다) ---
+# --- DER(X.509) 읽기: 표준 라이브러리만 쓴다(실행 환경에 패키지를 더하지 않는다) ---
 
 def _tlv(data: bytes, pos: int) -> tuple[int, int, int]:
     """(태그, 값 시작, 값 끝)."""

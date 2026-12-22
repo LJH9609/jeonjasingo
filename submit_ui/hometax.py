@@ -2,16 +2,13 @@
 (결정 0011, 2026-12-11 「제출」은 사용자가 Chrome에서 직접 누른다).
 
 브라우저 조작은 `hometax` 패키지가 맡고, 이 창은 그 명령을 별도 프로세스로 돌려 결과만 읽는다.
-Playwright·pywin32가 앱 전용 가상환경에 없어 시스템 Python(`py`)으로 실행한다.
+그 명령은 이 창과 같은 전용 환경(`.venv`, runtime_env)의 Python으로 돌린다(2026-12-23, 기본 파이썬은 쓰지 않는다).
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, QUrl
@@ -21,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout,
 )
 
+import runtime_env
 from hometax import credentials as hometax_credentials
 
 from . import stopping, vault_ui
@@ -41,23 +39,20 @@ def downloads_dir() -> Path:
         return Path.home() / "Downloads"
 
 
-_PYTHON: list[str] = []
-
-
 def python_command() -> list[str]:
-    """Playwright가 있는 시스템 Python 실행 파일. `py` 런처를 거치면 취소할 때 런처만 끝나고
-    실제 Python이 남으므로 실행 파일 경로를 한 번 알아내 직접 실행한다. -u는 기록을 바로 보이게 한다."""
-    if not _PYTHON:
-        launcher = shutil.which("py")
-        found = ""
-        if launcher:
-            try:
-                found = subprocess.run([launcher, "-3", "-c", "import sys; print(sys.executable)"],
-                                       capture_output=True, text=True, timeout=20).stdout.strip()
-            except (OSError, subprocess.SubprocessError):
-                found = ""
-        _PYTHON.extend([found or sys.executable, "-u"])
-    return list(_PYTHON)
+    """브라우저 조작용 전용 환경(.venv)의 Python 실행 파일(runtime_env). -u는 기록을 바로 보이게 한다.
+    환경이 없거나 패키지·판이 맞지 않으면 runtime_env.EnvError를 낸다(기본 파이썬으로 넘어가지 않는다)."""
+    return [runtime_env.browser_python(), "-u"]
+
+
+def environment_ready(parent, title: str) -> bool:
+    """신고를 시작하기 전에 부른다. 전용 환경이 맞지 않으면 무엇을 실행할지 알리고 False."""
+    try:
+        python_command()
+    except runtime_env.EnvError as exc:
+        QMessageBox.warning(parent, title, str(exc))
+        return False
+    return True
 
 
 def parse_result(output: str) -> tuple[dict | None, str]:
@@ -199,6 +194,8 @@ class HometaxDialog(QDialog):
         self.login_settings_button.setEnabled(not busy)
 
     def run(self, step: str, *args: str):
+        if not environment_ready(self, self.windowTitle()):
+            return
         command = python_command() + list(args)
         self.step = step
         self.log.appendPlainText(f"▶ {step}")
@@ -293,6 +290,8 @@ class HometaxDialog(QDialog):
         filing = self.filing()
         if filing is None:
             QMessageBox.information(self, "홈택스 신고", "신고 파일을 선택하세요.")
+            return
+        if not environment_ready(self, "홈택스 신고"):
             return
         out_dir = self.output_dir()
         try:

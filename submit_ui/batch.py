@@ -26,7 +26,7 @@ from hometax.batch import ATTACH_TAXES, SCAN, classify, named_other, taxpayer_na
 from hometax.split import check_spec, parse_spec
 
 from . import stopping
-from .hometax import ROOT, parse_result, python_command
+from .hometax import ROOT, environment_ready, parse_result, python_command
 
 MAX_BOXES = 4
 ENTRY = Qt.ItemDataRole.UserRole
@@ -520,6 +520,8 @@ class BatchDialog(QDialog):
         problems = self.problems(check)
         if problems:
             QMessageBox.warning(self, "일괄 신고", "시작하지 않았습니다. 고친 뒤 다시 누르세요.\n\n" + "\n".join(problems))
+            return
+        if not environment_ready(self, "일괄 신고"):
             return
         out = self.out_text()
         if out:

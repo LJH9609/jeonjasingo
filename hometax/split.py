@@ -26,7 +26,7 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply <�
   이름은 신고 파일의 신고인이어야 한다. --out이 없으면 사람마다 그 사람의 신고 파일과 같은 폴더(접수증·납부서와
   같은 곳)에 쓴다. 같은 이름 파일은 덮어쓰지 않는다. 쪽이 같으면 그 파일을 그대로 쓰고, 다르면 (2), (3)…을 붙인다.
 - 쪽 이미지는 그대로 옮기고, 쓴 뒤 쪽마다 이미지·내용 바이트를 원본과 대조한다. 다르면 지우고 멈춘다.
-- 실행: 시스템 Python(requirements-browser.txt의 pymupdf·winrt)과 Windows 한국어 OCR 언어팩.
+- 실행: 전용 환경 .venv(requirements-browser.txt의 pymupdf·winrt)와 Windows 한국어 OCR 언어팩.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ TAX_LAWS = ("소득세법", "지방세법", "지방세기본법", "상속세및�
 FIRST_LAWS = ("소득세법", "상속세및증여세법")  # 이 법령의 별지 신고서가 새 사람의 시작이다(지방세법은 뒤따르는 쪽)
 LEAD_LAWS = ("지방세법", "지방세기본법", "국세기본법")  # 첫 쪽 바로 앞에 오면 같은 신고서다(지방소득세 신고서·수정신고서, 2026-10-29 실제 스캔 보정)
 STOP = {"성명", "성형", "주민", "주민등록번호", "등록번호", "생년월일", "법인명", "신고인", "양도인", "양수인", "수증자", "증여자"}
-INSTALL = "py -m pip install -r requirements-browser.txt"
+INSTALL = "전자신고 폴더의 setup.ps1을 한 번 실행(전용 환경 .venv에 설치)"
 NUMBER = r"주\s*민\s*등\s*\S?\s*번\s*호|등\s*록\s*번\s*호"  # 주민등록번호 라벨(「주민등책번호」 같은 오독 포함)
 TITLE_FIRST = (  # 머리글의 별지 번호가 뭉개진 저화질 스캔(「넓지」)은 큰 제목으로 첫 쪽을 정한다(2026-10-29 실제 스캔 보정)
     (r"양도소득.{0,12}과세표준\s*신고\s*및\s*납부계산서", "소득세법", "제84호"),
@@ -582,4 +582,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    import runtime_env  # 전용 환경(.venv)이 아니면 그리로 다시 실행하고, 없거나 맞지 않으면 시작 전에 멈춘다
+
+    code = runtime_env.run_in_env("hometax.split", sys.argv[1:])
+    sys.exit(main(sys.argv[1:]) if code is None else code)
