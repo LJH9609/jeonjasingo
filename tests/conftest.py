@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import runtime_env
 from hometax import credentials as hometax_credentials
 from wetax import login as wetax_login
 
@@ -251,3 +253,11 @@ def user_says_yes(confirm_window):
     """사용자가 확인 창에서 「예」를 누른 경우."""
     confirm_window["answer"] = True
     return confirm_window
+
+
+@pytest.fixture(autouse=True)
+def _browser_env_is_this_python(request, monkeypatch):
+    """창 시험은 전용 환경(.venv) 점검을 지금 파이썬으로 통과한 것으로 둔다(리눅스 CI에는 .venv가 없다).
+    점검 자체는 tests/test_runtime_env.py가 진짜 함수로 본다."""
+    if request.module.__name__ != "test_runtime_env":
+        monkeypatch.setattr(runtime_env, "browser_python", lambda: sys.executable)

@@ -13,7 +13,7 @@ from wetax.conversion import configuration, work_dir
 from wetax.ego import command
 
 from . import stopping, vault_ui
-from .hometax import ROOT, HometaxDialog, parse_result, python_command
+from .hometax import ROOT, HometaxDialog, environment_ready, parse_result, python_command
 
 
 class WetaxDialog(HometaxDialog):
@@ -76,6 +76,8 @@ class WetaxDialog(HometaxDialog):
             self.refresh_vault_status()
             if changed and message:
                 self.log.appendPlainText(f"■ {message}")
+            return
+        if not environment_ready(self, "위택스 자동 로그인"):
             return
         name, ok = QInputDialog.getText(self, "위택스 자동 로그인", "인증서 이름(여러 인증서가 있으면 구별할 이름을 입력)")
         if not ok:

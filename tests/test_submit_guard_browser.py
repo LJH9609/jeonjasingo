@@ -1,7 +1,6 @@
 """실제 Chrome(헤드리스, 한 개)에 가짜 페이지를 띄워 Playwright 잠금을 본다. 인터넷·홈택스·위택스에 접속하지 않는다.
 
-Playwright가 있는 시스템 Python에서 돈다(`py -m pytest tests/test_submit_guard_browser.py`). UI용 .venv에는 Playwright가
-없어 건너뛴다.
+전용 환경 .venv(Playwright 포함, setup.ps1)에서 다른 시험과 함께 돈다. Playwright가 없는 곳(CI)에서는 건너뛴다.
 """
 from __future__ import annotations
 

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+import runtime_env
 
 HEADLESS_BLOCKED_MESSAGE = "화면 모드 전체 검증이 끝나지 않아 헤드리스 실행을 허용하지 않습니다."
 PROFILE_LOCKED_MESSAGE = (
@@ -131,27 +132,9 @@ def _probe_python(cmd: list[str], modules: tuple[str, ...]) -> str | None:
 
 
 def _python_candidates() -> list[list[str]]:
-    """pywinauto가 설치된 Windows Python 후보(우선순위 순)."""
-    candidates: list[list[str]] = []
-    py_launcher = shutil.which("py")
-    if py_launcher:
-        candidates.append([py_launcher, "-3.12"])
-        candidates.append([py_launcher, "-3"])
-    local = os.environ.get("LOCALAPPDATA", "")
-    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    for path in (
-        Path(local) / "Python" / "pythoncore-3.12-64" / "python.exe",
-        Path(local) / "Programs" / "Python" / "Python312" / "python.exe",
-        Path(program_files) / "Python312" / "python.exe",
-        Path(r"C:\Python312\python.exe"),
-    ):
-        if path.is_file():
-            candidates.append([str(path)])
-    for name in ("python3.12", "python312"):
-        exe = shutil.which(name)
-        if exe:
-            candidates.append([exe])
-    return candidates
+    """지금 Python에 필요한 모듈이 없을 때 대신 쓸 후보: 이 프로그램의 전용 환경(.venv)뿐이다.
+    PC의 기본 파이썬(py -3 등)으로는 넘어가지 않는다(2026-12-23)."""
+    return [[str(runtime_env.PYTHON)]] if runtime_env.PYTHON.is_file() else []
 
 
 def _is_windows() -> bool:

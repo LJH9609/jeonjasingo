@@ -136,7 +136,7 @@ def _send_text(sock: socket.socket, text: str) -> None:
 def _responds(ws_url: str, timeout: float = PROBE_SECONDS) -> bool:
     """탭의 devtools 주소로 `1`을 계산시켜 timeout 초 안에 답이 오는지 본다.
 
-    표준 라이브러리만 쓴다(시스템 Python에 웹소켓 패키지를 더 깔지 않는다).
+    표준 라이브러리만 쓴다(실행 환경에 웹소켓 패키지를 더 깔지 않는다).
     """
     parts = urllib.parse.urlsplit(ws_url)
     deadline = time.monotonic() + timeout

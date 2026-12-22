@@ -1,5 +1,8 @@
-# 홈택스·위택스 실제 실행용 시스템 Python 의존성
-playwright==1.62.0
+# 홈택스·위택스 실제 실행용 의존성. 전용 환경 .venv에 설치한다(setup.ps1). PC의 기본 파이썬에는 설치하지 않는다.
+# 판이 하나라도 다르면 신고를 시작하지 않는다(runtime_env.py).
+# playwright: 1.62.0은 누를 요소를 못 찾았을 때 알림의 한글이 \uXXXX로 나와 잠금 시험
+# (tests/test_submit_guard_browser.py)이 실패한다. 그 시험이 통과하는 1.66.0(메인 PC에서 써 온 판)으로 맞춘다(2026-12-23).
+playwright==1.66.0
 pywin32==312
 pywinauto==0.6.9
 # 위택스 납부서 PDF의 가상계좌 확인(wetax.slip.has_virtual_account)

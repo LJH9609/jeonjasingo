@@ -38,8 +38,7 @@ UIA_EMPTY_MESSAGE = (
 )
 MISSING_DEPENDENCY_MESSAGE = (
     "인증서 창 제어에 필요한 패키지(pywinauto·pywin32)가 현재 Python에 없습니다. "
-    "pywinauto가 설치된 Python(예: py -3.12)으로 실행하거나 "
-    "`py -3.12 -m pip install -r requirements-browser.txt` 를 실행하세요."
+    "전자신고 폴더의 setup.ps1을 한 번 실행해 전용 환경(.venv)을 만든 뒤 다시 하세요."
 )
 CONFIRM_TIMEOUT_MESSAGE = (
     "인증서 창(전자 서명 작성)의 확인 단추가 응답하지 않아 창을 닫고 자동 로그인을 멈췄습니다. "
