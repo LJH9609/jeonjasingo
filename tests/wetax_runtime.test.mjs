@@ -382,3 +382,16 @@ test("신고인을 모르면(예전 설정) 확인 못 함으로 보이고 그�
   assert(lines.some(m=>m.startsWith("대조 성명") && m.includes("확인 못 함")));
   assert(lines.includes("STEP 제출 대기(사용자가 직접 제출)"));
 });
+
+test("신고인 표기: 전각·반각과 영문 대소문자는 같게 보고 ○·＊도 가림표로 본다(홈택스와 같은 규칙)", () => {
+  for (const [file,screen,verdict] of [["KIM GASANG","kim gasang","같음"],["Kim","ＫＩＭ","같음"],["가상갑","가상갑　","같음"],
+    ["가상갑","가○갑","확인 못 함"],["가상갑","가＊갑","확인 못 함"],["가상갑","가*갑","확인 못 함"],
+    ["가상갑","나○갑","다름"],["가상갑","나＊갑","다름"],["가상갑","가상갑 외 1명","다름"],["가상갑","가상을","다름"]]) {
+    assert.equal(compareOwner(file,screen).verdict,verdict,`${file}/${screen}`);
+  }
+});
+
+test("위택스가 성명 차이로 멈추면 홈택스 접수와 별개임을 알린다", () => {
+  const stop=compareOwner("가상인","가상타인").stop;
+  assert(stop.includes("홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요"));
+});

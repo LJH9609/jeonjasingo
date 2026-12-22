@@ -25,6 +25,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -539,17 +540,26 @@ COMPARE_STOP_TAXES = ("양도소득세",)  # 성명이 다르면 멈추는 세�
 SAME, DIFFERENT, UNKNOWN = checkpoint.COMPARE_SAME, "다름", "확인 못 함"
 
 
+_MASKS = "*○〇◯●"  # 화면이 성명 일부를 가릴 때 쓰는 글자(전각 ＊는 아래에서 *가 된다)
+
+
+def _plain_name(name: str) -> str:
+    """견주기 전의 성명: 전각·반각을 맞추고(NFKC), 영문은 소문자로, 띄어쓰기는 뺀다. wetax/workflow.mjs와 같다."""
+    return "".join(unicodedata.normalize("NFKC", name).lower().split())
+
+
 def _name_verdict(file_name: str, screen_name: str) -> tuple[str, str]:
-    """(같음·다름·확인 못 함, 사유). 띄어쓰기는 무시한다. 화면 성명이 비었거나 글자가 없으면 확인 못 함이다.
-    화면 성명이 「*」로 가려져 있으면 보이는 글자가 다를 때만 다름이고, 같아도 같음으로 보지 않는다."""
-    file_name, screen_name = "".join(file_name.split()), "".join(screen_name.split())
+    """(같음·다름·확인 못 함, 사유). 띄어쓰기, 전각·반각, 영문 대소문자 차이는 무시한다. 화면 성명이 비었거나 글자가
+    없으면 확인 못 함이다. 화면 성명이 가림표(*·○·＊ 등)로 가려져 있으면 보이는 글자가 다를 때만 다름이고, 같아도
+    같음으로 보지 않는다. 「외 1명」처럼 덧붙은 글자는 다름이다."""
+    file_name, screen_name = _plain_name(file_name), _plain_name(screen_name)
     if not file_name:
         return UNKNOWN, "신고 파일에서 성명을 읽지 못함"
     if not any(ch.isalnum() for ch in screen_name):
         return UNKNOWN, "화면에서 성명을 읽지 못함"
-    if "*" in screen_name:
+    if any(ch in _MASKS for ch in screen_name):
         if len(screen_name) == len(file_name) and any(
-                shown != "*" and shown != real for shown, real in zip(screen_name, file_name)):
+                shown not in _MASKS and shown != real for shown, real in zip(screen_name, file_name)):
             return DIFFERENT, ""
         return UNKNOWN, "화면의 성명이 가려져 있음"
     return (SAME, "") if file_name == screen_name else (DIFFERENT, "")

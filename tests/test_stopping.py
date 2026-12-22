@@ -193,3 +193,104 @@ def test_hometax_window_shows_a_difference_in_the_summary_while_waiting(app, tmp
     assert "같음" not in dialog.summary.text()  # 같은 줄은 요약에 올리지 않는다
     dialog.process = None
     dialog.deleteLater()
+
+
+# ---- 앞 신고의 경고가 다음 신고에 남지 않는다(2026-12-23 PR 13 검토) ----
+
+STOPPED = ("STEP 미제출 목록 확인\nSTEP 파일·화면 대조\n"
+           "대조 성명: 파일 「가상갑」 / 화면 「가상을」 → ★ 다름 ★ 제출 단추를 누르기 전에 확인하세요\n"
+           "대조 과세표준: 파일 1,000원 / 화면 1,000원 → 같음\nERROR 신고 파일의 신고인(가상갑)과 … 다릅니다.\n")
+ALL_SAME = ("STEP 미제출 목록 확인\nSTEP 파일·화면 대조\n대조 성명: 파일 「가상갑」 / 화면 「가상갑」 → 같음\n"
+            "대조 과세표준: 파일 1,000원 / 화면 1,000원 → 같음\nSTEP 제출 대기(사용자가 직접 제출)\n")
+
+
+def feed(dialog, text: str) -> None:
+    """하위 명령이 낸 글자를 창이 읽게 한다(프로세스 대역)."""
+    from PySide6.QtCore import QByteArray
+
+    dialog.process = type("P", (), {"readAllStandardOutput": lambda self: QByteArray(text.encode("utf-8"))})()
+    dialog.read_output()
+    dialog.process = None
+
+
+def begin(dialog) -> None:
+    """새 신고를 시작할 때 창이 하는 일 가운데 이 시험에 필요한 것(실제 프로세스는 띄우지 않는다)."""
+    stopping.reset_compare_alert(dialog)
+    dialog.output = ""
+
+
+def make_dialog(kind: str):
+    from submit_ui import wetax as ui_wetax
+
+    return {"hometax": lambda: ui_hometax.HometaxDialog("양도소득세"), "wetax": ui_wetax.WetaxDialog,
+            "batch": ui_batch.BatchDialog}[kind]()
+
+
+@pytest.mark.parametrize("kind", ["hometax", "wetax", "batch"])
+@pytest.mark.parametrize("through_start", [True, False])
+def test_a_difference_from_the_previous_filing_is_gone_when_the_next_one_is_all_same(app, monkeypatch, kind, through_start):
+    """「다름」으로 끝남 → 다시 진행해 모두 같음: 제출 대기 중 요약에 앞 신고의 「다름」이 보이면 안 된다."""
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    dialog = make_dialog(kind)
+    dialog.output = ""
+    feed(dialog, STOPPED)
+    assert "다름" in dialog.summary.text() and "가상을" in dialog.summary.text()
+    if kind == "batch":
+        dialog.stage, dialog.cancelled = "batch", True
+        dialog.process_finished(1, None)
+    else:
+        dialog.cancelled, dialog.config, dialog.step = False, None, "신고"
+        dialog.process_finished(1, None)
+    assert "가상을" in dialog.log.toPlainText()  # 멈춘 사실은 기록에 남는다
+    if through_start:
+        begin(dialog)
+        assert "다름" not in dialog.summary.text()  # 새 신고를 시작하는 순간 지운다
+    else:
+        dialog.output = ""  # 시작 길을 거치지 않아도(출력만 새로 시작) 다음 출력이 오면 지운다
+    feed(dialog, ALL_SAME)
+    assert "다름" not in dialog.summary.text() and "가상을" not in dialog.summary.text()
+    assert "color" not in dialog.summary.styleSheet()
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("kind", ["hometax", "wetax", "batch"])
+def test_the_current_alert_stays_while_waiting_and_comes_back_for_the_same_text_next_time(app, kind):
+    dialog = make_dialog(kind)
+    begin(dialog)
+    feed(dialog, COMPARED)
+    shown = dialog.summary.text()
+    assert "다름" in shown and "color" in dialog.summary.styleSheet()
+    feed(dialog, "  아직 기다리는 중\n")  # 제출 대기 중 다른 줄이 와도 지금 신고의 경고는 남는다
+    assert dialog.summary.text() == shown and "color" in dialog.summary.styleSheet()
+    dialog.summary.setText("접수 완료 · 접수번호 1")  # 끝나서 결과 요약으로 바뀌었다
+    stopping.clear_compare_alert(dialog)
+    begin(dialog)
+    assert dialog.summary.text() == "접수 완료 · 접수번호 1"  # 경고가 아닌 요약은 지우지 않는다
+    feed(dialog, COMPARED)  # 같은 내용의 경고가 다시 나오면 다시 보인다
+    assert dialog.summary.text() == shown and "color" in dialog.summary.styleSheet()
+    dialog.deleteLater()
+
+
+def test_batch_drops_the_previous_items_alert_when_the_next_item_starts_but_keeps_it_in_the_result(app, monkeypatch):
+    monkeypatch.setattr(ui_batch.QDesktopServices, "openUrl", lambda url: None)
+    dialog = ui_batch.BatchDialog()
+    begin(dialog)
+    first = "STEP [1/2] 위택스 지방소득세 신고: a.Y13\n" + "".join(f"  {line}\n" for line in STOPPED.splitlines())
+    feed(dialog, first)
+    assert "가상을" in dialog.summary.text()  # 지금 건의 경고
+    feed(dialog, "STEP [1/2] failed 신고 파일의 신고인(가상갑)과 위택스 신고 목록의 성명(가상을)이 다릅니다.\n"
+                 "STEP [2/2] 홈택스 양도소득세 신고: a.01\n  STEP 파일 올리기\n")
+    assert "다름" not in dialog.summary.text() and "가상을" not in dialog.summary.text()  # 다음 건으로 넘어갔다
+    second = "".join(f"  {line}\n" for line in COMPARED.splitlines())
+    feed(dialog, second)
+    assert "과세표준" in dialog.summary.text() and "다름" in dialog.summary.text()
+    feed(dialog, "  아직 기다리는 중\n")
+    assert "다름" in dialog.summary.text()  # 지금 건의 경고는 제출 대기 중에 사라지지 않는다
+    dialog.stage, dialog.cancelled = "batch", False
+    feed(dialog, 'RESULT ' + json.dumps({"items": [
+        {"path": "a.Y13", "status": "failed", "message": "신고 파일의 신고인(가상갑)과 위택스 신고 목록의 성명(가상을)이 다릅니다."},
+        {"path": "a.01", "status": "saved", "message": ""}], "check": False}, ensure_ascii=False) + "\n")
+    dialog.process_finished(1, None)
+    assert "실패 · a.Y13" in dialog.summary.text() and "가상을" in dialog.summary.text()  # 앞 건이 멈춘 사실은 결과에 남는다
+    assert "color" not in dialog.summary.styleSheet()
+    dialog.deleteLater()

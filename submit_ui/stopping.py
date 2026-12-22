@@ -61,9 +61,10 @@ ALERT_STYLE = "color:#b00020;font-weight:bold;"
 
 
 def compare_alerts(output: str) -> list[str]:
-    """가장 최근 「파일·화면 대조」의 줄 가운데 「같음」이 아닌 것(다름·확인 못 함). 덜 온 마지막 줄은 보지 않는다."""
+    """지금 건의 「파일·화면 대조」 줄 가운데 「같음」이 아닌 것(다름·확인 못 함). 덜 온 마지막 줄은 보지 않는다.
+    일괄 신고에서 그 대조 뒤에 건의 끝이나 다음 건의 시작(「STEP [」)이 나왔으면 앞 건의 것이므로 쓰지 않는다."""
     at = output.rfind(COMPARE_STEP)
-    if at < 0:
+    if at < 0 or output.rfind("STEP [") > at:
         return []
     block = output[at:]
     lines = block.splitlines()
@@ -78,25 +79,36 @@ def compare_alerts(output: str) -> list[str]:
     return found
 
 
+def _showing_alert(dialog) -> bool:
+    """요약에 지금 떠 있는 글자가 이 창이 올린 대조 경고인가."""
+    shown = getattr(dialog, "compare_alert", "")
+    return bool(shown) and dialog.summary.text() == shown
+
+
 def show_compare_alerts(dialog) -> None:
-    """신고 창의 요약에 대조 결과의 다름·확인 못 함을 붉은 글자로 올린다(사용자가 제출 단추를 누르기 전에 보게).
-    새 대조가 모두 같음이면 앞 건의 붉은 표시를 지운다."""
-    if COMPARE_STEP not in dialog.output:
-        return
+    """신고 창의 요약에 지금 건의 대조 결과 가운데 다름·확인 못 함을 붉은 글자로 올린다(사용자가 제출 단추를 누르기
+    전에 보게). 지금 건에 올릴 것이 없으면(모두 같음, 새 신고의 출력, 일괄의 다음 건) 앞에 올린 경고를 글자까지 지운다.
+    지금 건의 경고는 같은 건의 다른 줄이 더 와도 그대로 둔다."""
     alerts = compare_alerts(dialog.output)
-    text = "⚠ 제출 단추를 누르기 전에 확인하세요(신고 파일과 화면 대조)\n" + "\n".join(alerts) if alerts else ""
-    if text == getattr(dialog, "compare_alert", ""):
+    if not alerts:
+        reset_compare_alert(dialog)
         return
-    if text:
-        dialog.summary.setText(text)
-        dialog.summary.setStyleSheet(ALERT_STYLE)
-    elif dialog.summary.text() == getattr(dialog, "compare_alert", ""):
-        dialog.summary.setText("")
-        dialog.summary.setStyleSheet("")
+    text = "⚠ 제출 단추를 누르기 전에 확인하세요(신고 파일과 화면 대조)\n" + "\n".join(alerts)
+    if _showing_alert(dialog) and dialog.compare_alert == text:
+        return
+    dialog.summary.setText(text)
+    dialog.summary.setStyleSheet(ALERT_STYLE)
     dialog.compare_alert = text
 
 
-def clear_compare_alert(dialog) -> None:
-    """작업이 끝나 결과 요약을 쓰기 전에 붉은 표시를 푼다."""
+def reset_compare_alert(dialog) -> None:
+    """새 신고를 시작할 때: 앞 신고의 대조 경고가 요약에 남아 있으면 글자까지 지운다. 다른 요약은 건드리지 않는다."""
+    if _showing_alert(dialog):
+        dialog.summary.setText("")
+        dialog.summary.setStyleSheet("")
     dialog.compare_alert = ""
+
+
+def clear_compare_alert(dialog) -> None:
+    """작업이 끝나 결과 요약을 쓰기 전에 붉은 표시를 푼다. 멈춘 신고의 경고 글자는 다음 신고를 시작할 때까지 남는다."""
     dialog.summary.setStyleSheet("")

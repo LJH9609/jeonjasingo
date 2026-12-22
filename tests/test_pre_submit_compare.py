@@ -190,3 +190,21 @@ def test_wetax_configuration_carries_the_filing_owner_for_the_comparison(tmp_pat
 
     config = configuration("run", FIXTURES / "one_house_high.Y13", root=tmp_path)
     assert config["owner"] == EXPECTED["y13_name"]
+
+
+# ---- 성명 표기: 전각·반각, 영문 대소문자는 같은 것으로 보고, ○·＊도 가림표로 본다(2026-12-23 PR 13 검토) ----
+
+@pytest.mark.parametrize("file_name,screen,verdict", [
+    ("KIM GASANG", "kim gasang", "같음"),
+    ("Kim", "ＫＩＭ", "같음"),          # 전각 영문
+    ("가상갑", "가상갑　", "같음"),       # 전각 공백
+    ("가상갑", "가○갑", "확인 못 함"),
+    ("가상갑", "가＊갑", "확인 못 함"),   # 전각 별표
+    ("가상갑", "가*갑", "확인 못 함"),
+    ("가상갑", "나○갑", "다름"),
+    ("가상갑", "나＊갑", "다름"),
+    ("가상갑", "가상갑 외 1명", "다름"),  # 덧붙은 글자는 지금처럼 다름
+    ("가상갑", "가상을", "다름"),
+])
+def test_name_spelling_variants(file_name, screen, verdict):
+    assert conversion._name_verdict(file_name, screen)[0] == verdict
