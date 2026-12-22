@@ -311,7 +311,7 @@ class BatchDialog(QDialog):
         out_row = QHBoxLayout()
         out_row.addWidget(QLabel("저장 폴더"))
         self.out_dir = QLineEdit()
-        self.out_dir.setPlaceholderText("비우면 각 신고 파일과 같은 폴더. 스캔을 넣으면 꼭 정합니다(예: 사건 폴더의 OUT\\신고)")
+        self.out_dir.setPlaceholderText("비우면 각 신고 파일과 같은 폴더. 스캔을 넣으면 꼭 정합니다(예: 사건 폴더의 OUT\\00. 최종본)")
         self.out_browse = QPushButton("폴더 선택")
         self.out_browse.clicked.connect(self.browse_out_dir)
         out_row.addWidget(self.out_dir, 1)
@@ -488,7 +488,7 @@ class BatchDialog(QDialog):
             others = [other.owner() for other in filled if other is not box]
             found += [f"칸 {box.number}: {problem}" for problem in box.problems(others)]
         if not check and not self.out_text() and any(box.scan() for box in filled):
-            found.append("스캔을 나누려면 저장 폴더를 정하세요(예: 사건 폴더의 OUT\\신고). 나눈 신고서·첨부서류와 "
+            found.append("스캔을 나누려면 저장 폴더를 정하세요(예: 사건 폴더의 OUT\\00. 최종본). 나눈 신고서·첨부서류와 "
                          "접수증·납부서를 그 폴더에 둡니다.")
         return found
 
