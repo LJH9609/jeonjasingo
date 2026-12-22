@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
 
-from hometax.checkpoint import CANCEL_ENV, NEEDS_CHECK
+from hometax.checkpoint import CANCEL_ENV, COMPARE_PREFIX, COMPARE_SAME, COMPARE_STEP, NEEDS_CHECK
 
 ROOT = Path(__file__).resolve().parents[1]
 GRACE_MS = 30000
@@ -55,3 +55,48 @@ def ask_release(parent, title: str, site: str, command: list[str]) -> str | None
                           timeout=60)
     lines = [line for line in done.stdout.splitlines() if line.strip() and not line.startswith("RESULT ")]
     return "\n".join(line[6:] if line.startswith("ERROR ") else line for line in lines) or "결과를 읽지 못했습니다."
+
+
+ALERT_STYLE = "color:#b00020;font-weight:bold;"
+
+
+def compare_alerts(output: str) -> list[str]:
+    """가장 최근 「파일·화면 대조」의 줄 가운데 「같음」이 아닌 것(다름·확인 못 함). 덜 온 마지막 줄은 보지 않는다."""
+    at = output.rfind(COMPARE_STEP)
+    if at < 0:
+        return []
+    block = output[at:]
+    lines = block.splitlines()
+    if not block.endswith("\n"):
+        lines = lines[:-1]
+    found = []
+    for line in (line.strip() for line in lines[1:]):
+        if not line.startswith(COMPARE_PREFIX):
+            break
+        if not line.endswith(COMPARE_SAME):
+            found.append(line)
+    return found
+
+
+def show_compare_alerts(dialog) -> None:
+    """신고 창의 요약에 대조 결과의 다름·확인 못 함을 붉은 글자로 올린다(사용자가 제출 단추를 누르기 전에 보게).
+    새 대조가 모두 같음이면 앞 건의 붉은 표시를 지운다."""
+    if COMPARE_STEP not in dialog.output:
+        return
+    alerts = compare_alerts(dialog.output)
+    text = "⚠ 제출 단추를 누르기 전에 확인하세요(신고 파일과 화면 대조)\n" + "\n".join(alerts) if alerts else ""
+    if text == getattr(dialog, "compare_alert", ""):
+        return
+    if text:
+        dialog.summary.setText(text)
+        dialog.summary.setStyleSheet(ALERT_STYLE)
+    elif dialog.summary.text() == getattr(dialog, "compare_alert", ""):
+        dialog.summary.setText("")
+        dialog.summary.setStyleSheet("")
+    dialog.compare_alert = text
+
+
+def clear_compare_alert(dialog) -> None:
+    """작업이 끝나 결과 요약을 쓰기 전에 붉은 표시를 푼다."""
+    dialog.compare_alert = ""
+    dialog.summary.setStyleSheet("")

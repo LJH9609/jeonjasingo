@@ -7,7 +7,7 @@
 올리면 이 프로그램도 따라간다.
 
 넘겨받기 약속은 docs/handoff-renamer.md다. 판별하지 못했거나, 읽은 성명이 신고인과 다르거나, 서식이 접수증·납부서가
-아니거나, 이름을 바꾸지 못하면 파일 이름은 그대로 두고 무엇이 빠졌는지 알린다. 조용히 완료로 넘어가지 않는다:
+아니거나, 납부서 이름에 납부기한이 없거나(2026-12-23), 이름을 바꾸지 못하면 파일 이름은 그대로 두고 무엇이 빠졌는지 알린다. 조용히 완료로 넘어가지 않는다:
 부른 쪽은 그 신고를 「접수됨·후속 확인 필요」로 표시한다(2026-12-11).
 """
 from __future__ import annotations
@@ -78,12 +78,20 @@ def suggested_name(pdf: Path) -> str:
     return result["name"]
 
 
+DUE_DATE_MARK = "까지 납부"  # 파일명변경기 PdfItem.filename(include_due_date=True)가 납부기한을 붙인 모양
+
+
 def check_name(name: str, owner: str = "", kind: str = "") -> None:
     """파일명변경기가 정한 이름이 이 신고의 것인지 본다. owner는 신고 파일의 신고인 성명, kind는 「접수증」·「납부서」."""
     if owner and not name.startswith(f"{owner}님 "):
         raise RenameUnavailable(f"파일명변경기가 읽은 이름({name})의 성명이 신고인({owner})과 다릅니다")
     if kind and kind not in name:
         raise RenameUnavailable(f"파일명변경기가 이 파일을 {kind}로 읽지 않았습니다({name})")
+    # 납부서는 이름의 납부기한으로 분납 두 장을 구별한다(docs/handoff-renamer.md 4절). 기한을 못 읽은 이름으로 바꾸면
+    # 「…납부서.pdf」·「…납부서 (2).pdf」가 되어 구별할 수 없으므로 받은 이름(몇 번째 납부서인지 남아 있다)을 그대로 둔다.
+    if kind == "납부서" and DUE_DATE_MARK not in name:
+        raise RenameUnavailable(f"납부서에서 납부기한을 읽지 못해 이름을 바꾸지 않았습니다({name}). 신고는 접수됐고 "
+                                "납부서 PDF는 받은 이름 그대로 있습니다. 다시 제출하지 말고 납부서를 열어 납부기한을 확인하세요")
 
 
 def rename_receipt(pdf: Path, owner: str = "", kind: str = "") -> Path:

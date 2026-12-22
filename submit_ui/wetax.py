@@ -149,6 +149,7 @@ class WetaxDialog(HometaxDialog):
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        stopping.clear_compare_alert(self)
         self.refresh_vault_status()
         try:
             result, error = parse_result(self.output)

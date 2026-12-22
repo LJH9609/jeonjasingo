@@ -67,6 +67,13 @@ NEEDS_CHECK_TEXT = ("이 파일은 제출 단계에서 멈춰 제출 여부를 �
                     "`py -m hometax.conversion release <신고파일>`로 풀고 다시 진행합니다. 자동 재제출하지 않습니다.")
 
 
+# 제출 단추를 누르기 직전의 파일·화면 대조 줄(hometax.conversion.compare_with_file, wetax/workflow.mjs compareOwner).
+# 신고 창(submit_ui.stopping)이 이 머리말로 줄을 찾아 「같음」이 아닌 것을 눈에 띄게 보인다(2026-12-23).
+COMPARE_STEP = "STEP 파일·화면 대조"  # 「STEP 제출」 문구를 넣지 않는다(화면이 그 문구로 제출 뒤 취소를 경고한다)
+COMPARE_PREFIX = "대조 "
+COMPARE_SAME = "같음"
+
+
 class NeedsCheck(RuntimeError):
     """제출 단계에서 멈춰 제출 여부를 모른다. 사람이 홈택스에서 확인하고 풀어야 한다."""
 

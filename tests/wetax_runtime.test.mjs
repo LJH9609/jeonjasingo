@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { validationRows, assertPending, assertNotSubmitted, classifyResult, VALIDATION_PATH, RESULT_PATH } from "../wetax/workflow.mjs";
+import { validationRows, assertPending, assertNotSubmitted, classifyResult, compareOwner, COMPARE_STEP, VALIDATION_PATH, RESULT_PATH } from "../wetax/workflow.mjs";
 import { run } from "../wetax/runtime.mjs";
 
 const valid = () => ({title:"신고서식 검증이 완료되었습니다.", submitVisible:true, errorVisible:false,
@@ -330,4 +330,55 @@ test("승인 수단이 없는 브라우저(Ego Lite)는 auto_submit으로도 누
   await run({...config,action:"run"},line=>lines.push(line));
   assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
   assert(lines.some(l=>l.startsWith("ERROR ")));
+});
+
+// ---- 제출 단추를 누르기 직전 대조: 신고 파일의 신고인과 위택스 신고 목록의 성명(2026-12-23 사용자 승인) ----
+
+test("신고인 대조: 같음·다름·확인 못 함을 가르고, 못 읽은 것을 같음으로 보이지 않는다", () => {
+  assert(compareOwner("가상인", " 가 상 인 ").line.endsWith("같음"));
+  assert.equal(compareOwner("가상인", "가상인").stop, "");
+  const other=compareOwner("가상인","가상타인");
+  assert(other.line.includes("다름") && !other.line.includes("같음"));
+  assert(other.stop.includes("가상인") && other.stop.includes("가상타인"));
+  for (const [owner,screen] of [["","가상인"],[undefined,"가상인"],["가상인",""],["가상인","-"],["가상인","가*인"]]) {
+    const unknown=compareOwner(owner,screen);
+    assert(unknown.line.includes("확인 못 함") && !unknown.line.includes("같음"), `${owner}/${screen}`);
+    assert.equal(unknown.stop,"");
+  }
+  assert(compareOwner("가상인","나*인").stop);  // 가려져 있어도 보이는 글자가 다르면 다름
+  assert(!COMPARE_STEP.includes("STEP 제출"));  // 신고 창이 그 문구로 제출 뒤 취소를 경고한다
+});
+
+test("사용자 제출 대기 바로 앞에 신고인 대조를 보인다",async t=>{
+  const {config}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  await run({...config,action:"run",owner:"가상인"},m=>lines.push(m));
+  const step=lines.indexOf("STEP 제출 대기(사용자가 직접 제출)");
+  assert(step>=2);
+  assert.equal(lines[step-2],COMPARE_STEP);
+  assert(lines[step-1].startsWith("대조 성명") && lines[step-1].endsWith("같음"));
+});
+
+test("신고 파일의 신고인과 위택스 신고 목록의 성명이 다르면 제출 대기로 가지 않고 멈춘다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  await run({...config,action:"run",owner:"가상타인"},m=>lines.push(m));
+  assert(!lines.some(m=>m.startsWith("STEP 제출")));
+  assert(lines.some(m=>m.startsWith("대조 성명") && m.includes("다름")));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("가상타인") && m.includes("가상인")));
+  assert(!lines.some(m=>m.startsWith("RESULT ")));
+  const state=JSON.parse(await readFile(config.state_file,"utf8"));
+  assert.equal(state.history?.[config.sha256],undefined);  // 제출 단계 이력을 남기지 않는다
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  assert.equal(calls.at(-1)[0],"goto");  // 다른 사람의 목록과 제출 단추를 화면에 남겨 두지 않는다
+  assert(calls.at(-1)[1].endsWith("B070301M10.do"));
+  await assert.rejects(access(config.state_file+".lock"));
+});
+
+test("신고인을 모르면(예전 설정) 확인 못 함으로 보이고 그대로 기다린다",async t=>{
+  const {config}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("대조 성명") && m.includes("확인 못 함")));
+  assert(lines.includes("STEP 제출 대기(사용자가 직접 제출)"));
 });

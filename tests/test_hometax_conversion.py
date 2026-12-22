@@ -21,7 +21,8 @@ def test_file_must_match_the_chosen_tax(tmp_path):
     check_file("증여세", gift)
     with pytest.raises(RuntimeError, match="양도소득세 신고 파일이 아닙니다"):
         check_file("양도소득세", gift)
-    check_file("상속세", gift)  # 상속세 서식코드는 표본이 없어 대조하지 않는다
+    with pytest.raises(RuntimeError, match="상속세 신고 파일이 아닙니다"):  # 상속세도 서식코드(G1010)를 대조한다(2026-12-23)
+        check_file("상속세", gift)
 
 
 @pytest.mark.parametrize("code, kind", [("03", "예정신고"), ("01", "확정신고"), ("99", "")])

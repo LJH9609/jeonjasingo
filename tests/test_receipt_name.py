@@ -134,3 +134,46 @@ def test_rename_adds_number_when_name_exists(monkeypatch, tmp_path):
     (tmp_path / "홍길동님 접수증.pdf").write_bytes(b"old")
     monkeypatch.setattr(rn, "suggested_name", lambda _: "홍길동님 접수증.pdf")
     assert rn.rename_receipt(pdf) == tmp_path / "홍길동님 접수증 (2).pdf"
+
+
+# ---- 납부서 이름에는 납부기한이 있어야 한다(2026-12-23 사용자 승인) ----
+
+def test_payment_slip_name_without_due_date_is_not_renamed_and_says_the_filing_is_accepted(monkeypatch, tmp_path):
+    """분납 두 장은 이름의 납부기한으로만 구별된다. 기한을 못 읽은 이름으로 바꾸면 「납부서.pdf」·「납부서 (2).pdf」가 된다."""
+    slip = tmp_path / "123-2026-1-1_납부서.pdf"
+    slip.write_bytes(b"%PDF")
+    monkeypatch.setattr(rn, "suggested_name", lambda _: "이가상님 양도소득세 납부서.pdf")
+    with pytest.raises(rn.RenameUnavailable, match="납부기한") as caught:
+        rn.rename_receipt(slip, "이가상", "납부서")
+    assert slip.read_bytes() == b"%PDF"  # 받은 PDF는 받은 이름 그대로 남는다
+    assert not (tmp_path / "이가상님 양도소득세 납부서.pdf").exists()
+    message = str(caught.value)
+    assert "접수" in message and "다시 제출하지" in message  # 접수는 끝났고 재제출로 이끌지 않는다
+
+
+def test_payment_slip_name_with_due_date_is_renamed_and_receipts_need_no_due_date(monkeypatch, tmp_path):
+    slip = tmp_path / "123-2026-1-1_납부서.pdf"
+    receipt = tmp_path / "123-2026-1-1.pdf"
+    slip.write_bytes(b"%PDF")
+    receipt.write_bytes(b"%PDF")
+    names = {slip.name: "이가상님 양도소득세 납부서 (12월 31일까지 납부).pdf",
+             receipt.name: "이가상님 양도소득세 신고접수증.pdf"}
+    monkeypatch.setattr(rn, "suggested_name", lambda pdf: names[pdf.name])
+    assert rn.rename_receipt(slip, "이가상", "납부서").name == names[slip.name]
+    assert rn.rename_receipt(receipt, "이가상", "접수증").name == names[receipt.name]
+
+
+def test_two_installment_slips_without_due_dates_stay_apart_and_are_reported(monkeypatch, tmp_path, capsys):
+    first = tmp_path / "123-2026-1-1_납부서.pdf"
+    second = tmp_path / "123-2026-1-1_납부서_2.pdf"
+    receipt = tmp_path / "123-2026-1-1.pdf"
+    for pdf in (first, second, receipt):
+        pdf.write_bytes(b"%PDF")
+    monkeypatch.setattr(rn, "suggested_name", lambda pdf: "이가상님 양도소득세 신고접수증.pdf" if pdf == receipt
+                        else "이가상님 양도소득세 납부서.pdf")
+    saved = {"receipt_no": "123-2026-1-1", "receipt": str(receipt), "payment": str(first), "payment_2": str(second)}
+    problems = rn.rename_outputs(saved, "이가상")
+    assert len(problems) == 2 and all("납부기한" in problem for problem in problems)
+    assert saved["payment"] == str(first) and saved["payment_2"] == str(second)  # 몇 번째 납부서인지 이름에 남는다
+    assert first.exists() and second.exists()
+    assert saved["receipt"] == str(tmp_path / "이가상님 양도소득세 신고접수증.pdf")  # 접수증은 그대로 바꾼다

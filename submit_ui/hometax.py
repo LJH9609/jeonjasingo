@@ -226,9 +226,11 @@ class HometaxDialog(QDialog):
         shown = "\n".join(line for line in text.splitlines() if not line.startswith("RESULT "))
         if shown.strip():
             self.log.appendPlainText(shown.rstrip())
+        stopping.show_compare_alerts(self)
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        stopping.clear_compare_alert(self)
         self.refresh_vault_status()
         if self.cancelled:
             try:

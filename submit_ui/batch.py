@@ -577,6 +577,7 @@ class BatchDialog(QDialog):
         shown = "\n".join(line for line in text.splitlines() if not line.startswith("RESULT "))
         if shown.strip():
             self.log.appendPlainText(shown.rstrip())
+        stopping.show_compare_alerts(self)
 
     def process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
@@ -585,6 +586,7 @@ class BatchDialog(QDialog):
 
     def process_finished(self, _code, _status):
         self.set_busy(False)
+        stopping.clear_compare_alert(self)
         if self.cancelled:
             if self.stage == "batch":
                 self.log.appendPlainText("■ 취소했습니다. 제출 단계였던 파일은 접수됐을 수 있습니다. "

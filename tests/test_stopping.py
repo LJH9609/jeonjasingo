@@ -154,3 +154,42 @@ def test_batch_stops_before_the_next_filing_once_cancelled_and_marks_unknown(tmp
     items = batch.run([first, second])
     assert len(calls) == 1
     assert [i.status for i in items] == ["unknown", "pending"]
+
+
+# ---- 제출 전 대조(파일·화면)의 「다름」·「확인 못 함」을 신고 창 요약에 눈에 띄게 보인다(2026-12-23) ----
+
+COMPARED = ("STEP 미제출 목록 확인\nSTEP 파일·화면 대조\n대조 성명: 파일 「가상갑」 / 화면 「가상갑」 → 같음\n"
+            "대조 과세표준: 파일 1,000원 / 화면 2,000원 → ★ 다름 ★ 제출 단추를 누르기 전에 확인하세요\n"
+            "STEP 제출 대기(사용자가 직접 제출)\n")
+
+
+def test_compare_alerts_are_the_lines_of_the_latest_comparison_that_are_not_same():
+    from hometax import conversion
+    from pathlib import Path
+
+    assert stopping.COMPARE_STEP == conversion.COMPARE_STEP  # 프로그램이 내는 줄과 창이 찾는 줄이 같아야 한다
+    assert stopping.COMPARE_PREFIX == conversion.COMPARE_PREFIX
+    workflow = (Path(conversion.__file__).parents[1] / "wetax" / "workflow.mjs").read_text(encoding="utf-8")
+    assert f'COMPARE_STEP = "{stopping.COMPARE_STEP}"' in workflow and f"`{stopping.COMPARE_PREFIX}성명" in workflow
+    assert stopping.compare_alerts(COMPARED) == [
+        "대조 과세표준: 파일 1,000원 / 화면 2,000원 → ★ 다름 ★ 제출 단추를 누르기 전에 확인하세요"]
+    assert stopping.compare_alerts(COMPARED.replace("2,000원 → ★ 다름 ★ 제출 단추를 누르기 전에 확인하세요", "1,000원 → 같음")) == []
+    assert stopping.compare_alerts("STEP 파일 올리기\n") == []
+    indented = COMPARED.replace("\n", "\n  ")  # 일괄 신고는 하위 명령의 줄을 들여쓴다
+    assert len(stopping.compare_alerts(indented)) == 1
+    later = COMPARED + "STEP 파일·화면 대조\n대조 성명: 파일 「가상을」 / 화면 「가상을」 → 같음\n"
+    assert stopping.compare_alerts(later) == []  # 다음 건의 대조가 시작되면 앞 건의 표시는 쓰지 않는다
+    assert stopping.compare_alerts(COMPARED[:COMPARED.index("★ 다름")]) == []  # 덜 온 줄은 다 온 뒤에 본다
+
+
+def test_hometax_window_shows_a_difference_in_the_summary_while_waiting(app, tmp_path):
+    from PySide6.QtCore import QByteArray
+
+    dialog = ui_hometax.HometaxDialog("양도소득세")
+    dialog.process = type("P", (), {"readAllStandardOutput": lambda self: QByteArray(COMPARED.encode("utf-8"))})()
+    dialog.read_output()
+    assert "다름" in dialog.summary.text() and "과세표준" in dialog.summary.text()
+    assert "제출 단추를 누르기 전" in dialog.summary.text()
+    assert "같음" not in dialog.summary.text()  # 같은 줄은 요약에 올리지 않는다
+    dialog.process = None
+    dialog.deleteLater()

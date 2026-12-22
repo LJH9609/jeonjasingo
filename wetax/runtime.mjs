@@ -1,5 +1,5 @@
 // Ego Lite의 공개 Page API로만 조작한다. 인증정보·쿠키·사이트 내부 API를 사용하지 않는다.
-import { UPLOAD_URL, VALIDATION_PATH, RESULT_PATH, validationRows, assertPending, assertNotSubmitted, classifyResult } from "./workflow.mjs";
+import { UPLOAD_URL, VALIDATION_PATH, RESULT_PATH, validationRows, assertPending, assertNotSubmitted, classifyResult, compareOwner, COMPARE_STEP } from "./workflow.mjs";
 const fs = await import("node:fs/promises");
 const crypto = await import("node:crypto");
 const path = await import("node:path");
@@ -189,6 +189,19 @@ export async function run(config, emit = message => console.log(message), driver
     const rows = validationRows(current);
     assertPending(state, {...current, rows, sha256: await fileHash(config)});
     await cancelled(config);
+    if (!config.auto_submit) {
+      // 사용자가 「제출」을 누르기 직전: 신고 파일의 신고인과 화면 목록의 성명을 견준다(2026-12-23 사용자 승인).
+      // 다르면 이력을 submitting으로 남기기 전에 멈추고, 제출 단추가 없는 업로드 화면으로 옮긴다.
+      const compared = compareOwner(config.owner, rows[0].name);
+      emit(COMPARE_STEP);
+      emit(compared.line);
+      if (compared.stop) {
+        let moved = "";
+        try { await page.goto(UPLOAD_URL); }
+        catch { moved = " 화면을 업로드 화면으로 옮기지 못했습니다. 신고 목록이 그대로 떠 있을 수 있습니다."; }
+        throw new Error(compared.stop + moved);
+      }
+    }
     if (config.auto_submit) {
       // 프로그램이 누르는 길은 사용자 전용 확인 창에서 「예」를 받을 때만 열린다(2026-12-18). 이력을 남기기 전에 묻는다.
       const details = [`신고 파일: ${path.basename(config.filing)}`,
