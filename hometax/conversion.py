@@ -25,6 +25,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -40,11 +41,12 @@ from .receipt_name import rename_hint, rename_outputs
 MENU_URL = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
             "&tmIdx=04&tm2lIdx=0405000000&tm3lIdx={code}")
 # 세목 → (홈택스 「세금신고」 메뉴 코드, 신고 파일 01 레코드 서식코드 앞부분). 메뉴 코드는 2026-10-19
-# 홈택스 메뉴 a_0405xx0000에서 읽었다. 상속세 서식코드는 아직 표본이 없어 대조하지 않는다.
+# 홈택스 메뉴 a_0405xx0000에서 읽었다. 상속세 서식코드 G1010(G101000)은 hometax.batch.FORMS·amounts와 같다
+# (2026-10-27 실제 상속세 파일의 서식코드, 2026-12-23부터 대조).
 TAXES = {
     "양도소득세": ("0405050000", "C1163"),
     "증여세": ("0405060000", "G1015"),
-    "상속세": ("0405150000", ""),
+    "상속세": ("0405150000", "G1010"),
 }
 ALIASES = {"transfer": "양도소득세", "gift": "증여세", "inheritance": "상속세"}
 
@@ -533,6 +535,79 @@ def _after_accepted(page, filing: Path, state: dict, sha256: str, row, out_dir: 
     return _save_receipts(page, receipt_no, out_dir, bool(row.payable), expected)
 
 
+COMPARE_STEP, COMPARE_PREFIX = checkpoint.COMPARE_STEP, checkpoint.COMPARE_PREFIX  # 신고 창이 이 줄들을 찾는다
+COMPARE_STOP_TAXES = ("양도소득세",)  # 성명이 다르면 멈추는 세목. 증여세·상속세는 처음에는 표시만 한다(2026-12-23)
+SAME, DIFFERENT, UNKNOWN = checkpoint.COMPARE_SAME, "다름", "확인 못 함"
+
+
+_MASKS = "*○〇◯●"  # 화면이 성명 일부를 가릴 때 쓰는 글자(전각 ＊는 아래에서 *가 된다)
+
+
+def _plain_name(name: str) -> str:
+    """견주기 전의 성명: 전각·반각을 맞추고(NFKC), 영문은 소문자로, 띄어쓰기는 뺀다. wetax/workflow.mjs와 같다."""
+    return "".join(unicodedata.normalize("NFKC", name).lower().split())
+
+
+def _name_verdict(file_name: str, screen_name: str) -> tuple[str, str]:
+    """(같음·다름·확인 못 함, 사유). 띄어쓰기, 전각·반각, 영문 대소문자 차이는 무시한다. 화면 성명이 비었거나 글자가
+    없으면 확인 못 함이다. 화면 성명이 가림표(*·○·＊ 등)로 가려져 있으면 보이는 글자가 다를 때만 다름이고, 같아도
+    같음으로 보지 않는다. 「외 1명」처럼 덧붙은 글자는 다름이다."""
+    file_name, screen_name = _plain_name(file_name), _plain_name(screen_name)
+    if not file_name:
+        return UNKNOWN, "신고 파일에서 성명을 읽지 못함"
+    if not any(ch.isalnum() for ch in screen_name):
+        return UNKNOWN, "화면에서 성명을 읽지 못함"
+    if any(ch in _MASKS for ch in screen_name):
+        if len(screen_name) == len(file_name) and any(
+                shown not in _MASKS and shown != real for shown, real in zip(screen_name, file_name)):
+            return DIFFERENT, ""
+        return UNKNOWN, "화면의 성명이 가려져 있음"
+    return (SAME, "") if file_name == screen_name else (DIFFERENT, "")
+
+
+def _verdict_text(verdict: str, reason: str) -> str:
+    if verdict == SAME:
+        return SAME
+    if verdict == DIFFERENT:
+        return f"★ {DIFFERENT} ★ 제출 단추를 누르기 전에 확인하세요"
+    return f"{UNKNOWN}({reason}). Chrome 화면에서 직접 확인하세요"
+
+
+def compare_with_file(tax: str, filing: Path, row) -> tuple[list[str], str]:
+    """신고 파일과 홈택스 제출 목록의 성명·과세표준을 견준 줄들과, 멈춰야 하면 그 사유(아니면 빈 문자열).
+
+    사용자가 「전자파일 제출하기」를 누르기 직전에 보인다(2026-12-23 사용자 승인). 앞 파일의 제출 목록이 화면에 남은
+    일이 있었고(2026-10-30), 부부 공동 양도는 금액이 같아 성명만이 구별점이다. 양도소득세는 성명이 다르면 멈춘다.
+    증여세·상속세는 표시만 한다(상속세는 신고 파일에서 성명을 읽지 않는다). 과세표준은 달라도 멈추지 않고 표시만
+    한다(2026-10-19 사용자 결정). 읽지 못한 값은 「같음」으로 보이지 않는다."""
+    owner = _owner(filing)
+    screen = (getattr(row, "name", "") or "").strip()
+    verdict, reason = _name_verdict(owner, screen)
+    if not owner and tax == "상속세":
+        reason = "상속세 신고 파일에서는 성명을 읽지 않음"
+    lines = [f"{COMPARE_PREFIX}성명: 파일 「{owner or '못 읽음'}」 / 화면 「{screen or '못 읽음'}」 → "
+             + _verdict_text(verdict, reason)]
+    amounts = file_amounts(tax, filing) if tax in TAXES else None
+    if amounts is None:
+        base = _verdict_text(UNKNOWN, "신고 파일에서 과세표준을 읽지 못함")
+        lines.append(f"{COMPARE_PREFIX}과세표준: 파일 못 읽음 / 화면 {row.tax_base:,}원 → {base}")
+    else:
+        base = _verdict_text(SAME if amounts["tax_base"] == row.tax_base else DIFFERENT, "")
+        lines.append(f"{COMPARE_PREFIX}과세표준: 파일 {amounts['tax_base']:,}원 / 화면 {row.tax_base:,}원 → {base}")
+    stop = ""
+    if verdict == DIFFERENT and tax in COMPARE_STOP_TAXES:
+        stop = (f"신고 파일의 신고인({owner})과 홈택스 제출 목록의 성명({screen})이 다릅니다. 제출하지 않고 멈췄습니다. "
+                "Chrome 화면에 다른 신고의 목록이 떠 있을 수 있으니 「전자파일 제출하기」를 누르지 말고, "
+                "신고 파일을 확인한 뒤 다시 진행하세요.")
+    return lines, stop
+
+
+def _file_tax(filing: Path) -> str:
+    """신고 파일 01 레코드 서식코드로 본 세목. 모르면 빈 문자열."""
+    form = filing.read_bytes()[2:9].decode("ascii", "replace")
+    return next((name for name, (_, code) in TAXES.items() if code and form.startswith(code)), "")
+
+
 USER_SUBMIT_WAIT = 30 * 60  # 사용자가 「전자파일 제출하기」를 누르기를 기다리는 시간(초)
 USER_SUBMIT_PROMPT = ("Chrome 홈택스 화면에서 제출 목록을 확인하고 「전자파일 제출하기」와 확인 창을 직접 누르세요. "
                       "접수 완료 화면이 보이면 이어서 접수증·납부서를 받습니다.")
@@ -554,7 +629,18 @@ def wait_for_user_submit(filing: Path, out_dir: Path, timeout: float = USER_SUBM
             raise RuntimeError(f"제출 목록이 한 건의 미제출 신고가 아닙니다: {rows}")
         row = rows[0]
         checkpoint.assert_current(state, sha256, row, page)
+        lines, stop = compare_with_file(_file_tax(filing), filing, row)
+        if stop:  # 이력을 submitting으로 남기기 전에 멈춘다. 다른 사람의 제출 목록을 화면에 남겨 두지 않는다
+            print(COMPARE_STEP, flush=True)
+            print("\n".join(lines), flush=True)
+            try:
+                page.goto(MAIN_URL)
+            except Exception:
+                stop += " 화면을 첫 화면으로 옮기지 못했습니다. 제출 목록이 그대로 떠 있을 수 있습니다."
+            raise RuntimeError(stop)
         checkpoint.mark_submitting(state, sha256)
+        print(COMPARE_STEP, flush=True)
+        print("\n".join(lines), flush=True)  # 「STEP 제출 대기」 바로 앞: 사용자가 누르기 전에 본다
         print("STEP 제출 대기(사용자가 직접 제출)", flush=True)  # 「STEP 제출」을 담아 취소 때 화면이 접수 가능성을 알린다
         print(USER_SUBMIT_PROMPT, flush=True)
         deadline = time.monotonic() + timeout

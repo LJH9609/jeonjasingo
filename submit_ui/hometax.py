@@ -214,6 +214,7 @@ class HometaxDialog(QDialog):
         process.finished.connect(self.process_finished)
         process.errorOccurred.connect(self.process_error)
         self.output = ""
+        stopping.reset_compare_alert(self)  # 앞 신고의 대조 경고를 새 신고에 남기지 않는다
         self.cancelled = False
         self.process = process
         self.set_busy(True)
@@ -226,9 +227,11 @@ class HometaxDialog(QDialog):
         shown = "\n".join(line for line in text.splitlines() if not line.startswith("RESULT "))
         if shown.strip():
             self.log.appendPlainText(shown.rstrip())
+        stopping.show_compare_alerts(self)
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        stopping.clear_compare_alert(self)
         self.refresh_vault_status()
         if self.cancelled:
             try:

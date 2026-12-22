@@ -110,6 +110,7 @@ class WetaxDialog(HometaxDialog):
             return
         self.config = config
         self.output = ""
+        stopping.reset_compare_alert(self)  # 앞 신고의 대조 경고를 새 신고에 남기지 않는다
         self.cancelled = False
         self.step = "로그인" if action == "open" else "검증" if action == "prepare" else "신고"
         process = QProcess(self)
@@ -149,6 +150,7 @@ class WetaxDialog(HometaxDialog):
 
     def process_finished(self, code, _status):
         self.set_busy(False)
+        stopping.clear_compare_alert(self)
         self.refresh_vault_status()
         try:
             result, error = parse_result(self.output)

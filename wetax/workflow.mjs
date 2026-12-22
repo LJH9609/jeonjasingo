@@ -43,3 +43,33 @@ export function classifyResult(pathname, body, rows = []) {
       /(접수번호|신고번호|전자납부번호)\s*[:：]?\s*\d[\d-]{9,}/.test(body) && !/(제출|신고|접수).{0,10}(실패|불가|오류)/s.test(body)) return "submitted";
   return "submission_unknown";
 }
+
+// 제출 단추를 누르기 직전에 신고 파일의 신고인과 위택스 신고 목록의 성명을 견준다(2026-12-23 사용자 승인,
+// hometax.conversion.compare_with_file과 같은 규칙). 지방소득세 양도소득분은 양도소득세와 같이 성명이 다르면 멈춘다.
+// 띄어쓰기는 무시한다. 파일이나 화면에서 성명을 못 읽었거나 화면 성명이 「*」로 가려져 있으면 「같음」으로 보이지 않는다.
+export const COMPARE_STEP = "STEP 파일·화면 대조";  // 「STEP 제출」 문구를 넣지 않는다(신고 창이 그 문구로 제출 뒤 취소를 경고한다)
+const MASKS = "*○〇◯●";  // 화면이 성명 일부를 가릴 때 쓰는 글자(전각 ＊는 NFKC로 *가 된다)
+const plainName = name => String(name ?? "").normalize("NFKC").toLowerCase().replace(/\s/g, "");
+export function compareOwner(owner, screenName) {
+  // 전각·반각, 영문 대소문자, 띄어쓰기 차이는 무시한다. 「외 1명」처럼 덧붙은 글자는 다름이다.
+  const file = [...plainName(owner)];
+  const screen = [...plainName(screenName)];
+  let verdict = "같음";
+  let reason = "";
+  if (!file.length) { verdict = "확인 못 함"; reason = "신고 파일에서 성명을 읽지 못함"; }
+  else if (!/[\p{L}\p{N}]/u.test(screen.join(""))) { verdict = "확인 못 함"; reason = "화면에서 성명을 읽지 못함"; }
+  else if (screen.some(ch => MASKS.includes(ch))) {
+    const clash = screen.length === file.length && screen.some((shown, i) => !MASKS.includes(shown) && shown !== file[i]);
+    verdict = clash ? "다름" : "확인 못 함";
+    reason = "화면의 성명이 가려져 있음";
+  } else if (file.join("") !== screen.join("")) verdict = "다름";
+  const shown = verdict === "같음" ? verdict :
+    verdict === "다름" ? "★ 다름 ★ 제출 단추를 누르기 전에 확인하세요" :
+    `확인 못 함(${reason}). Chrome 화면에서 직접 확인하세요`;
+  const line = `대조 성명: 파일 「${file.length ? String(owner).trim() : "못 읽음"}」 / 화면 「${String(screenName ?? "").trim() || "못 읽음"}」 → ${shown}`;
+  const stop = verdict !== "다름" ? "" :
+    `신고 파일의 신고인(${String(owner).trim()})과 위택스 신고 목록의 성명(${String(screenName).trim()})이 다릅니다. 제출하지 않고 멈췄습니다. ` +
+    "Chrome 화면에 다른 신고의 목록이 떠 있을 수 있으니 「제출」을 누르지 말고, 신고 파일을 확인한 뒤 다시 진행하세요. " +
+    "홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요.";
+  return { verdict, line, stop };
+}
