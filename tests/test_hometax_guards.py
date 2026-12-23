@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +21,8 @@ def _looks(monkeypatch, before, *bodies, notice=None):
     """「파일검증하기」를 누른 뒤 본문이 bodies 차례로 보일 때의 마지막 판정(마지막 본문은 여러 번 본다)."""
     monkeypatch.setattr(conversion, "_in_progress", lambda page: "진행중" in page.text)
     monkeypatch.setattr(conversion, "_confirm_notice", notice or (lambda *args: False))
-    watch = conversion._Validation(Path("synthetic_0a1b2c3d.01"), 5, before)
+    watch = conversion._Validation(Path("synthetic_0a1b2c3d.01"), 5, before,
+                                   SimpleNamespace(idle=lambda: True, answered=True))
     result = None
     for text in [*bodies, *[bodies[-1]] * conversion.STABLE_POLLS]:
         page = SimpleNamespace(text=text, inner_text=lambda text=text: text)
@@ -128,7 +130,7 @@ def bind(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     filing = made_filing(tmp_path, "증여세", "가상인", 100, file_name="synthetic.01")
     page = BoundPage()
-    row = conversion.Pending("가상인", "2026-10", "증여세", "미제출", 100, 10)
+    row = conversion.Pending("가상인", "2026년1월", "증여세", "미제출", 100, 10, filing_type="정기신고")
     checkpoint.remember({}, checkpoint.digest(filing), row, page)
 
     @contextmanager
@@ -137,6 +139,8 @@ def bind(tmp_path, monkeypatch):
 
     monkeypatch.setattr(conversion, "hometax_page", browser)
     monkeypatch.setattr(conversion, "_pending_rows", lambda page: [row])
+    monkeypatch.setattr(conversion, "LIST_STEP", 0)
+    monkeypatch.setattr(conversion, "LIST_WAIT", 0.05)
     return filing, page, row
 
 
@@ -169,11 +173,31 @@ def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
     assert len(page.clicked) == 1
 
 
+def test_list_that_changed_while_the_user_window_was_open_is_not_submitted(user_says_yes, tmp_path, monkeypatch):
+    """「예」를 누르는 사이 다른 신고가 목록에 늘었다. 단추를 누르지 않고 이력도 남기지 않는다."""
+    filing, page, row = bind(tmp_path, monkeypatch)
+    rows = [row]
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [replace(r, listed=len(rows)) for r in rows])
+    approved = conversion.submit_guard.user_approved
+
+    @contextmanager
+    def slow_user(*args):
+        with approved(*args):
+            rows.append(replace(row, name="가상타인"))
+            yield
+
+    monkeypatch.setattr(conversion.submit_guard, "user_approved", slow_user)
+    with pytest.raises(RuntimeError, match="다른 신고가 함께"):
+        conversion.submit(filing, tmp_path)
+    assert not page.clicked and not checkpoint.read().get("history")
+
+
 def test_receipt_number_is_recorded_before_saving_pdfs(user_says_yes, tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
     confirmed = []
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: confirmed.append(text))
     monkeypatch.setattr(conversion, "_wait_receipt", lambda *args: None)
+    monkeypatch.setattr(conversion, "_settled_rows", lambda page: [row])
     monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])  # 양도세: 두 번째 확인 없음
 
@@ -195,6 +219,7 @@ def test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission(u
     monkeypatch.setattr(page, "inner_text", lambda: "접수 되었습니다.")  # 접수번호가 보이지 않는 화면
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: None)
     monkeypatch.setattr(conversion, "_wait_receipt", lambda *args: None)
+    monkeypatch.setattr(conversion, "_settled_rows", lambda page: [row])
     monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])
     with pytest.raises(RuntimeError, match="접수번호를 읽지 못했습니다"):
@@ -552,8 +577,8 @@ def test_user_submit_keeps_the_record_when_the_screen_cannot_be_moved(tmp_path, 
 
 def test_user_submit_timeout_after_list_changed_keeps_the_file_blocked(tmp_path, monkeypatch):
     filing, page, row, moved = waiting(tmp_path, monkeypatch)
-    rows = iter([[row], []])  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
-    monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows))
+    rows = iter([[row]] * conversion.LIST_SAME)  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows, []))
     with pytest.raises(checkpoint.NeedsCheck):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
     assert not moved

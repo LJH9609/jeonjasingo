@@ -126,7 +126,7 @@ def _bound(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     filing = made_filing(tmp_path, "증여세", "가상인", 100, file_name="synthetic.01")
     page = SubmitPage()
-    row = conversion.Pending("가상인", "2026-10", "증여세", "미제출", 100, 10)
+    row = conversion.Pending("가상인", "2026년1월", "증여세", "미제출", 100, 10, filing_type="정기신고")
     checkpoint.remember({}, checkpoint.digest(filing), row, page)
 
     @contextmanager

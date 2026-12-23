@@ -267,11 +267,13 @@ def test_wait_until_stops_as_soon_as_the_condition_holds():
         conversion._wait_until(lambda: False, 0.05, "시험", step=0.01)
 
 
-UPLOAD = Path("증여_가상_G101500_0a1b2c3d.01")  # 이번에만 쓰는 이름
+UPLOAD = Path("20261224G101500.01")
+# 누른 뒤 보낸 요청의 답이 왔고 더 기다리는 것이 없다
+REQUESTS = types.SimpleNamespace(idle=lambda: True, answered=True, mark=lambda: None)
 
 
 def watch(before: str) -> conversion._Validation:
-    return conversion._Validation(UPLOAD, 5, before)
+    return conversion._Validation(UPLOAD, 5, before, REQUESTS)
 
 
 def looks(seen, *bodies, times=conversion.STABLE_POLLS):
@@ -376,6 +378,6 @@ def test_run_validation_clicks_once_while_in_progress_and_confirms_the_busy_noti
 
     screen = Screen()
     monkeypatch.setattr(conversion.time, "sleep", lambda s: None)
-    result = conversion._run_validation(screen, UPLOAD, 5, finish_timeout=5)
+    result = conversion._run_validation(screen, UPLOAD, 5, REQUESTS, finish_timeout=5)
     assert result.name == UPLOAD.name
     assert screen.clicks == 1 and conversion._CONFIRM in busy.clicks

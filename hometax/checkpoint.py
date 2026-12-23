@@ -18,8 +18,11 @@ def digest(filing: Path) -> str:
     return hashlib.sha256(filing.read_bytes()).hexdigest()
 
 
-def key(row) -> dict:
-    return {name: getattr(row, name) for name in ("name", "period", "form", "status", "tax_base", "payable")}
+def key(row, marker: str = "") -> dict:
+    """파일과 맞는 것을 확인한 제출 목록 줄. 주민등록번호 앞자리는 값 대신 화면 표식(marker)을 섞은 지문만 남긴다."""
+    names = ("name", "period", "kind", "form", "filing_type", "status", "tax_base", "payable")
+    front = hashlib.sha256(f"{marker}:{row.id_front}".encode()).hexdigest() if row.id_front else ""
+    return {name: getattr(row, name) for name in names} | {"id_front_digest": front}
 
 
 def read() -> dict:
@@ -114,13 +117,13 @@ def remember(state: dict, sha256: str, row, page) -> None:
     """확인이 끝난 짝만 적는다. 화면의 줄이 올린 파일과 맞는 것을 본 뒤(conversion._our_row)에만 부른다."""
     marker = uuid.uuid4().hex
     page.evaluate("value => { document.documentElement.dataset.yangdoseoksaHometax = value; }", marker)
-    state["active"] = {"sha256": sha256, "row": key(row), "marker": marker}
+    state["active"] = {"sha256": sha256, "row": key(row, marker), "marker": marker}
     write(state)
 
 
 def assert_current(state: dict, sha256: str, row, page) -> None:
     active = state.get("active", {})
-    if active.get("sha256") != sha256 or active.get("row") != key(row):
+    if active.get("sha256") != sha256 or active.get("row") != key(row, active.get("marker") or ""):
         raise RuntimeError("선택한 파일과 제출 목록의 검증 기록이 일치하지 않습니다. 다시 검증하세요.")
     marker = page.evaluate("() => document.documentElement.dataset.yangdoseoksaHometax || ''")
     if not active.get("marker") or marker != active["marker"]:

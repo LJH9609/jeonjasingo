@@ -1,6 +1,6 @@
 """제출 단추를 누르기 직전에 신고 파일과 홈택스 제출 목록의 성명·과세표준을 견준다(2026-12-23 사용자 승인).
 
-모든 세목에서 성명·과세표준·주민등록번호 앞자리·신고서종류가 다르면 「제출 대기」로 가지 않고 멈춘다(2026-12-24, 다른
+모든 세목에서 성명·과세표준·주민등록번호 앞자리·신고유형·과세년월·신고서종류가 다르면 「제출 대기」로 가지 않고 멈춘다(2026-12-24, 다른
 건의 제출 목록 앞에서 성공으로 끝난 사고 뒤). 화면에서 성명을 못 읽었으면 「같음」으로 보이지 않는다.
 가상 자료만 쓴다(홈택스 접속 없음).
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,8 @@ TRANSFER = FIXTURES / "one_house_high.01"
 
 def transfer_row(name: str | None = None, tax_base: int | None = None) -> Pending:
     return Pending(EXPECTED["name"] if name is None else name, "2026년1월", "양도소득세 예정신고", "미제출",
-                   EXPECTED["tax_base"] if tax_base is None else tax_base, 1000)
+                   EXPECTED["tax_base"] if tax_base is None else tax_base, 1000,
+                   kind="예정(중간예납)", filing_type="정기신고", id_front=EXPECTED["rrn"][:6])
 
 
 def gift_file(folder: Path, name: str = "가상수증", tax_base: int = 10_000_000) -> Path:
@@ -81,6 +83,7 @@ def test_inheritance_without_a_readable_name_stops_and_is_never_shown_as_same(tm
 @pytest.mark.parametrize("screen", ["", "   ", "-"])
 def test_unreadable_screen_name_is_not_shown_as_same_and_needs_another_proof(screen):
     row = transfer_row(name=screen)
+    row.id_front = ""
     lines, stop = compare_with_file("양도소득세", TRANSFER, row)
     assert "확인하지 못했습니다" in stop
     assert "확인 못 함" in lines[0] and "같음" not in lines[0]
@@ -163,6 +166,7 @@ def waiting(tmp_path, monkeypatch, row: Pending):
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])
     monkeypatch.setattr(conversion.login_module, "_cert_password", lambda page: None)
     monkeypatch.setattr(conversion, "_visible", lambda page, text: False)
+    monkeypatch.setattr(conversion, "LIST_STEP", 0)
     return filing, page
 
 
@@ -218,8 +222,12 @@ def test_name_spelling_variants(file_name, screen, verdict):
 
 # ---- 세목마다: 정상 신고는 막지 않고, 다른 건은 멈춘다(2026-12-24) ----
 
-def listed(name="가상갑", base=10_000_000, form="", front="900101", status="미제출(2종)") -> Pending:
-    return Pending(name, "2026년1월", form, status, base, 0, id_front=front)
+ESTATE, TRANSFER_FORM = "상속세 신고서", "양도소득세 예정신고서"
+
+
+def listed(name="가상갑", base=10_000_000, form="증여세 신고서", front="900101", status="미제출(2종)",
+           period="2026년1월", filing_type="정기신고") -> Pending:
+    return Pending(name, period, form, status, base, 0, kind="예정(중간예납)", filing_type=filing_type, id_front=front)
 
 
 @pytest.mark.parametrize("tax, form", [("양도소득세", "양도소득세 예정신고서"), ("증여세", "증여세 기본세율 신고서"),
@@ -238,10 +246,12 @@ def test_every_tax_passes_its_own_row_and_stops_on_another(tmp_path, tax, form):
 
 def test_inheritance_accepts_the_filer_or_the_deceased(tmp_path):
     filing = made_filing(tmp_path, "상속세")  # 피상속인 가상갑(900101), 신고인 가상상속(800202)
-    assert compare_with_file("상속세", filing, listed("가상상속", front="800202"))[1] == ""
-    lines, stop = compare_with_file("상속세", filing, listed("가상상속 외 2명", front="800202"))
+    assert compare_with_file("상속세", filing, listed("가상상속", form=ESTATE, front="800202"))[1] == ""
+    lines, stop = compare_with_file("상속세", filing, listed("가상상속 외 2명", form=ESTATE, front="800202"))
     assert stop == "" and "확인 못 함" in lines[0]
-    assert compare_with_file("상속세", filing, listed("가상상속 외 2명", base=1, front="800202"))[1]
+    assert compare_with_file("상속세", filing, listed("가상상속 외 2명", base=1, form=ESTATE, front="800202"))[1]
+    # 신고인 성명에 피상속인 앞자리를 섞어 맞다고 하지 않는다
+    assert "앞자리" in compare_with_file("상속세", filing, listed("가상상속", form=ESTATE, front="900101"))[1]
 
 
 def test_masked_name_needs_the_same_tax_base(tmp_path):
@@ -254,19 +264,75 @@ def test_masked_name_needs_the_same_tax_base(tmp_path):
 
 def test_values_that_may_differ_by_themselves_are_not_a_stop(tmp_path):
     loss = made_filing(tmp_path, "양도소득세", tax_base=-5_000, file_name="차손.01")
-    lines, stop = compare_with_file("양도소득세", loss, listed(base=0))
+    lines, stop = compare_with_file("양도소득세", loss, listed(base=0, form=TRANSFER_FORM))
     assert stop == "" and "확인 못 함" in lines[1]
     long = made_filing(tmp_path, "양도소득세", "GASANG GABDOL VERY LONG NAMEXY", file_name="긴이름.01")
-    lines, stop = compare_with_file("양도소득세", long, listed("GASANG GABDOL VERY LONG NAMEXYZ"))
+    lines, stop = compare_with_file("양도소득세", long, listed("GASANG GABDOL VERY LONG NAMEXYZ", form=TRANSFER_FORM))
     assert stop == "" and "확인 못 함" in lines[0]
+
+
+@pytest.mark.parametrize("change, what", [
+    ({"filing_type": "수정신고"}, "신고유형"), ({"filing_type": "기한후신고"}, "신고유형"), ({"filing_type": ""}, "신고유형"),
+    ({"period": "2025년12월"}, "과세년월"), ({"period": "-"}, "과세년월"),
+    ({"form": "양도소득세 확정신고서", "kind": "확정"}, "예정·확정"), ({"form": "", "kind": ""}, "신고서종류"),
+])
+def test_another_filing_of_the_same_person_stops(tmp_path, change, what):
+    """성명·주민등록번호 앞자리·과세표준(0원)이 모두 같아도 신고유형·과세년월·예정확정이 다르거나 안 읽히면 멈춘다."""
+    filing = made_filing(tmp_path, "양도소득세", tax_base=0)
+    row = listed(base=0, form=TRANSFER_FORM)
+    assert compare_with_file("양도소득세", filing, row)[1] == ""
+    lines, stop = compare_with_file("양도소득세", filing, replace(row, **change))
+    assert what in stop and any(what in line and not line.endswith("같음") for line in lines)
+
+
+@pytest.mark.parametrize("tax", ["양도소득세", "증여세", "상속세"])
+@pytest.mark.parametrize("detail, filing_type", [("01", "정기신고"), ("02", "수정신고"), ("03", "기한후신고")])
+def test_every_filing_type_passes_its_own_row(tmp_path, tax, detail, filing_type):
+    filing = made_filing(tmp_path, tax, detail=detail, period="202512", tax_base=0)
+    form = {"양도소득세": TRANSFER_FORM, "상속세": ESTATE}.get(tax, "증여세 신고서")
+    row = listed(base=0, form=form, period="2025년12월", filing_type=filing_type)
+    assert compare_with_file(tax, filing, row)[1] == ""
+
+
+@pytest.mark.parametrize("name", ["가**", "***", ""])
+def test_without_a_whole_name_or_id_front_the_person_is_unknown(tmp_path, name):
+    filing = made_filing(tmp_path, "증여세", tax_base=0)
+    assert "누구의 신고인지" in compare_with_file("증여세", filing, listed(name, base=0, front=""))[1]
+    assert compare_with_file("증여세", filing, listed(name, base=0))[1] == ""  # 앞자리가 맞으면 이어 간다
+
+
+def test_policy_can_show_only_but_never_without_a_person_or_a_matching_filing(tmp_path, monkeypatch):
+    filing = made_filing(tmp_path, "증여세")
+    assert all(choice == conversion.STOP for tax in conversion.MISMATCH_POLICY.values() for choice in tax.values())
+    monkeypatch.setitem(conversion.MISMATCH_POLICY, "증여세", {"성명": conversion.SHOW, "과세표준": conversion.SHOW})
+    lines, stop = compare_with_file("증여세", filing, listed("가상을", base=1))  # 앞자리는 맞다
+    assert stop == "" and "다름" in lines[0] and "다름" in lines[1]  # 멈추지 않아도 다름은 보인다
+    assert "누구의 신고인지" in compare_with_file("증여세", filing, listed("가상을", front=""))[1]
+    assert "앞자리" in compare_with_file("증여세", filing, listed(front="700101"))[1]
+    assert "신고유형" in compare_with_file("증여세", filing, listed(filing_type="수정신고"))[1]
+
+
+def test_saved_pair_is_bound_to_every_compared_value_without_the_id_front():
+    row, page = listed(), Page()
+    state: dict = {}
+    page.marker = "m"
+    state["active"] = {"sha256": "s", "row": checkpoint.key(row, "m"), "marker": "m"}
+    checkpoint.assert_current(state, "s", row, page)
+    assert "900101" not in json.dumps(state)
+    for change in ({"filing_type": "수정신고"}, {"period": "2025년12월"}, {"form": "x"}, {"kind": "확정"}, {"id_front": "700101"},
+                   {"name": "가상을"}, {"tax_base": 1}):
+        with pytest.raises(RuntimeError):
+            checkpoint.assert_current(state, "s", replace(row, **change), page)
 
 
 @pytest.mark.parametrize("rows, listed_count", [(2, 2), (1, 3)])
 def test_wait_stops_when_another_filing_shares_the_list(tmp_path, monkeypatch, capsys, rows, listed_count):
     row = transfer_row()
     row.listed = listed_count
+    monkeypatch.setattr(conversion, "LIST_WAIT", 0.05)
+    monkeypatch.setattr(conversion, "LIST_STEP", 0)
     filing, page = waiting(tmp_path, monkeypatch, row)
-    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [row, transfer_row(name="가상타인")][:rows])
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [row, replace(row, name="가상타인")][:rows])
     with pytest.raises(RuntimeError, match="다른 신고가 함께"):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=60, poll=0)
     assert "STEP 제출" not in capsys.readouterr().out and page.moved == [conversion.MAIN_URL]

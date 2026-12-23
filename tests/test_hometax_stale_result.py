@@ -36,18 +36,27 @@ def browser():
         browser.close()
 
 
+@pytest.fixture(scope="module")
+def server():
+    with fake_hometax.server() as httpd:
+        yield httpd
+
+
 @pytest.fixture
-def run(browser, tmp_path, monkeypatch):
-    """run(세목, 화면 설정) → validate 결과. 끝나면 제출 단추를 누르지 않았는지, 사본이 남지 않았는지 본다."""
+def run(browser, server, tmp_path, monkeypatch):
+    """run(세목, 신고 파일 값, 화면 설정) → validate 결과. 끝나면 제출 단추를 누르지 않았는지, 원래 이름으로 올렸는지, 사본이
+    남지 않았는지 본다."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(checkpoint, "locked", nullcontext)
     monkeypatch.setattr(conversion, "MAIN_URL", "about:blank")
+    monkeypatch.setattr(conversion, "HOMETAX_HOST", "127.0.0.1")
     monkeypatch.setattr(conversion, "UNCONFIRMED_WAIT", 1.5)
-    monkeypatch.setattr(conversion, "OUR_ROW_WAIT", 0.6)
+    monkeypatch.setattr(conversion, "LIST_WAIT", 1.2)
+    monkeypatch.setattr(conversion, "QUIET_WAIT", 2)
     sleep = time.sleep
     monkeypatch.setattr(conversion.time, "sleep", lambda seconds: sleep(seconds / 5))  # 화면을 보는 간격만 줄인다
     page = browser.new_page()
-    page.route("**/*", lambda route: route.abort())
+    page.route(lambda url: not url.startswith(server.url), lambda route: route.abort())
 
     @contextmanager
     def shown():
@@ -55,19 +64,21 @@ def run(browser, tmp_path, monkeypatch):
 
     monkeypatch.setattr(conversion, "hometax_page", shown)
 
-    def go(tax="상속세", **config):
-        filing = fake_hometax.filing(tmp_path, tax)
-        html = fake_hometax.html(**({"lines": 5, "rows": [mine(tax)]} | config))
-        monkeypatch.setattr(conversion, "_open_conversion", lambda page, tax, filing=None: page.set_content(html))
-        go.filing = filing
-        page.goto("about:blank")  # 앞 화면의 타이머를 끊는다
+    def go(tax="상속세", file=None, **config):
+        filing = go.filing = fake_hometax.filing(tmp_path, tax, **(file or {}))
+        before = {path for path in tmp_path.rglob("*") if path.is_file()}
+        server.page = fake_hometax.html(**({"lines": 5, "rows": [mine(tax)]} | config))
+        monkeypatch.setattr(conversion, "_open_conversion", lambda page, tax, filing=None: page.goto(server.url))
+        page.goto("about:blank")
         try:
             return conversion.validate(tax, filing)
         finally:
-            assert "SUBMIT" not in (page.evaluate("window.hits || []"))
-            assert not (checkpoint.root() / "upload").exists()
+            assert "SUBMIT" not in page.evaluate("window.hits || []")
+            assert page.evaluate("window.uploaded || ''") in ("", filing.name)
+            left = {path for path in tmp_path.rglob("*") if path.is_file()} - before
+            assert {path.name for path in left} <= {"automation.json"}  # 신고 파일의 사본을 만들지 않는다
 
-    go.page = page
+    go.page, go.folder = page, tmp_path
     yield go
     page.close()
 
@@ -80,7 +91,34 @@ def saved_pair():
 def test_a_normal_filing_reaches_its_own_row(run, tax):
     [row] = run(tax)
     assert (row.name, row.tax_base, row.listed) == ("가상갑", 10_000_000, 1)
+    assert run.page.evaluate("window.uploaded") == run.filing.name  # 국세청 규격 이름 그대로
     assert saved_pair()["sha256"] == checkpoint.digest(run.filing) and "id_front" not in saved_pair()["row"]
+
+
+@pytest.mark.parametrize("tax, file, row", [
+    ("양도소득세", {"detail": "02", "tax_base": 0, "period": "202512"}, {"type": "수정신고", "base": "0", "period": "2025년12월"}),
+    ("양도소득세", {"kind": "01"}, {"kind": "확정", "form": "양도소득세 확정신고서"}),
+    ("증여세", {"detail": "03"}, {"type": "기한후신고", "name": "가*갑"}),
+    ("상속세", {"heir_rrn": "8002021000013"}, {"name": "가상상속 외 2명", "id": "800202-*******"}),
+])
+def test_other_normal_filings_are_not_blocked(run, tax, file, row):
+    """수정·기한후·확정, 0원, 가려진 이름(앞자리는 보임), 공동상속."""
+    [found] = run(tax, file, rows=[mine(tax, **row)])
+    assert found.listed == 1 and saved_pair()
+
+
+@pytest.mark.parametrize("tax, file, row", [
+    # 과세표준 0원인 12월 정기 파일에 같은 사람의 1월 수정신고
+    ("양도소득세", {"tax_base": 0, "period": "202512"}, {"type": "수정신고", "base": "0"}),
+    ("양도소득세", {"tax_base": 0, "period": "202512"}, {"base": "0"}),
+    ("증여세", {"tax_base": 0}, {"type": "기한후신고", "base": "0"}),
+    # 앞자리 없이 성 한 글자와 0원만 같다
+    ("증여세", {"tax_base": 0}, {"name": "가**", "id": "*************", "base": "0"}),
+])
+def test_another_filing_that_only_looks_alike_stops(run, tax, file, row):
+    with pytest.raises(RuntimeError, match="다릅니다|확인하지 못했습니다"):
+        run(tax, file, rows=[mine(tax, **row)])
+    assert saved_pair() is None and run.page.get_by_text("상호(성명)").count() == 0
 
 
 def test_late_result_of_another_filing_is_not_ours(run):
@@ -113,10 +151,13 @@ def test_old_result_drawn_again_after_the_click_is_not_ours(run):
 
 
 @pytest.mark.parametrize("config, why", [
-    ({"old": {"name": "20261224G101000.01", "lines": 5}, "never": True, "progress": False}, "다른 파일의 검증 결과"),
+    ({"old": {"name": "20261224G101000.01", "lines": 5}, "never": True, "progress": False},
+     "앞 결과와 구별되지 않습니다"),
+    ({"old": {"name": "상속_가상타인.01", "lines": 5}, "never": True, "progress": False}, "다른 파일의 검증 결과"),
     ({"old": {"name": "20261224G101000.01", "lines": 5}, "never": True, "progress": False, "renameEarly": True},
      "앞 결과와 구별되지 않습니다"),
     ({"mine": {"lines": 6}}, "6줄인데 올린 파일은 5줄"),
+    ({"old": {"name": "20261224G101000.01", "lines": 5}, "stuck": True}, "누르지 않고 멈췄습니다"),
 ])
 def test_result_that_cannot_be_confirmed_stops(run, config, why):
     checkpoint.write({"active": {"sha256": "old"}, "history": {"old": {"status": "submitted"}}})
@@ -146,3 +187,92 @@ def test_our_row_is_picked_among_others_and_missing_or_double_rows_stop(run):
 def test_our_row_drawn_after_the_old_list_is_found(run):
     [row] = run(rowsFirst=[OTHER], rowsAt=400, rows=[mine()])
     assert row.name == "가상갑" and row.listed == 1
+
+
+@pytest.mark.parametrize("config, why", [
+    ({"total": 4}, "전체 4건, 읽은 줄 1건"),                                  # 다음 쪽에 더 있다
+    ({"rows": [mine(), OTHER | {"base": "?"}]}, "전체 2건, 읽은 줄 1건"),       # 읽지 못한 줄이 있다
+])
+def test_list_that_is_not_fully_read_stops(run, config, why):
+    with pytest.raises(RuntimeError, match=why):
+        run(**config)
+    assert saved_pair() is None
+
+
+def test_row_that_appears_late_is_counted(run):
+    [row] = run(rowsFirst=[mine()], rowsAt=150, rows=[mine(), OTHER])
+    assert row.listed == 2
+
+
+# ---- 제출 대기: 대조 뒤나 기다리는 동안 목록이 바뀐다 ----
+
+DRAW = "([rows, total]) => draw(rows, total)"
+
+
+def wait(run, monkeypatch, rows=None, total=0, cancel=False, at=3):
+    """제출 대기를 돌리며 at번째 살필 때 목록을 rows로 바꾼다. cancel이면 바로 뒤에 취소한다."""
+    looks = []
+
+    def requested():
+        looks.append(1)
+        if len(looks) == at and rows is not None:
+            run.page.evaluate(DRAW, [rows, total])
+        return cancel and len(looks) >= at
+
+    monkeypatch.setattr(checkpoint, "cancel_requested", requested)
+    try:
+        return conversion.wait_for_user_submit(run.filing, run.folder, timeout=2, poll=0.25)
+    finally:
+        assert "SUBMIT" not in (run.page.evaluate("window.hits || []"))
+
+
+def history():
+    return checkpoint.read().get("history", {})
+
+
+def test_list_that_grew_before_the_wait_stops_without_a_record(run, monkeypatch, capsys):
+    run()
+    run.page.evaluate(DRAW, [[mine(), OTHER], 0])
+    with pytest.raises(RuntimeError, match="다른 신고가 함께"):
+        wait(run, monkeypatch)
+    assert "STEP 제출 대기" not in capsys.readouterr().out and not history()
+    assert run.page.url == "about:blank"
+
+
+def test_list_that_grew_during_the_wait_is_told_and_stops(run, monkeypatch, capsys):
+    run()
+    with pytest.raises(RuntimeError, match="기다리는 동안 제출 목록이 바뀌어"):
+        wait(run, monkeypatch, [mine(), OTHER])
+    out = capsys.readouterr().out
+    assert "대조 제출 목록" in out.split("STEP 제출 대기")[1] and "다름" in out.split("STEP 제출 대기")[1]
+    assert run.page.url == "about:blank"  # 두 건을 함께 제출할 수 있는 화면을 남기지 않는다
+    assert not history()  # 우리 건이 끝까지 읽은 목록에 「미제출」로 있어 되돌렸다
+
+
+def test_list_replaced_by_another_filing_during_the_wait_needs_a_check(run, monkeypatch):
+    run()
+    with pytest.raises(checkpoint.NeedsCheck, match="기다리는 동안"):
+        wait(run, monkeypatch, [OTHER])
+    assert history()[checkpoint.digest(run.filing)]["status"] == "submitting" and run.page.url == "about:blank"
+
+
+@pytest.mark.parametrize("rows, total, released", [
+    ([OTHER], 4, False),                # 다른 고객 한 줄만 보이고 전체는 4건
+    ([OTHER], 0, False),
+    ([mine()], 4, False),               # 우리 건이 보여도 목록을 다 읽지 못했다
+    ([mine(status="제출")], 0, False),
+    ([mine()], 0, True),
+])
+def test_cancel_gives_the_file_back_only_when_our_row_is_unsubmitted(run, monkeypatch, rows, total, released):
+    run()
+    with pytest.raises(RuntimeError, match="취소했습니다") as caught:
+        wait(run, monkeypatch, rows, total, cancel=True)
+    assert isinstance(caught.value, checkpoint.NeedsCheck) is not released
+    assert (checkpoint.digest(run.filing) not in history()) is released
+
+
+def test_undisturbed_wait_runs_to_its_end(run, monkeypatch, capsys):
+    run()
+    with pytest.raises(TimeoutError, match="다시 진행할 수 있습니다"):
+        wait(run, monkeypatch)
+    assert "대조 제출 목록" not in capsys.readouterr().out and not history()
