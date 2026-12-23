@@ -6,6 +6,7 @@
 |---|---|---|
 | 홈택스 | 양도소득세·증여세·상속세 `.01` | 파일변환신고: 로그인 → 업로드·검증 → (사용자가 Chrome에서 「전자파일 제출하기」를 직접 누름) → 접수증·납부서 PDF → 파일명변경기로 이름 바꾸기 |
 | 위택스 | 개인지방소득세 양도소득분 `.Y13` | 회계파일신고: 검증(Ego Lite) 또는 Chrome에서 검증 → (사용자가 「제출」을 직접 누름), 가상계좌가 찍힌 납부서 PDF |
+| 수임동의 | 고객 성명·주민등록번호, 서류 3개 | 개인 고객의 홈택스 수임동의 신청: 로그인 → 입력·첨부 → (등록 단추와 「신청하기」는 사용자가 Chrome에서 직접 누름) → 접수됨·거절됨·알 수 없음 |
 | 일괄 | 칸(1~4개)마다 한 사람의 `.01` 하나 + 그 신고의 `.Y13`·PDF | (스캔 나누기 →) 위택스 제출 → 홈택스 신고(→ 그 칸의 첨부서류 제출) → 위택스 납부서 순서 |
 
 ## 준비 (PC마다 한 번)
@@ -36,6 +37,11 @@
 - 실제 제출을 처음 할 때(그리고 인증서가 바뀌면) 이 PC의 공동인증서 이름·발급자·만료일을 같은 종류의 창으로 보여 준다. 맞으면 「예」를 누른다. 확인한 인증서는 `%LOCALAPPDATA%\yangdoseoksa\cert_confirmed.json`에 남아 다시 묻지 않는다. 만료된 인증서면 묻지 않고 멈추고, 30일 안에 만료되면 창에 알린다. 검증만 할 때는 묻지 않는다.
 - 양도소득세·증여세 신고 파일에 분납할 세액이 있는데 납부서를 2장 받지 못했거나 첨부서류 제출이 실패하면 「접수됨·후속 확인 필요」로 표시한다.
 - 납부서는 이름에 납부기한(「(M월 D일까지 납부)」)이 붙어야 이름을 바꾼다(2026-12-23). 파일명변경기가 납부기한을 읽지 못하면 받은 이름(`<접수번호>_납부서.pdf`, 분납 둘째 `…_납부서_2.pdf`) 그대로 두고 「접수됨·후속 확인 필요」로 표시한다. 신고는 접수된 것이므로 다시 제출하지 않고, 납부서를 열어 납부기한을 확인한 뒤 파일명변경기로 직접 바꾼다.
+- 시작 창의 「홈택스 수임동의 신청」은 사업자가 아닌 개인 고객을 수임 등록 신청한다(2026-12-23, [결정 0029](docs/decisions/0029-hometax-engagement-consent.md)). **실제 홈택스 화면에서는 아직 확인하지 않았다.** 첫 신청은 화면을 보며 진행하고, 아는 화면이 아니면 누르지 않고 멈춘다.
+  1. 고객 성명·주민등록번호와 고객 신분증·수임동의서·세무대리인 신분증(PDF·JPG·PNG)을 넣고 「신청 준비 시작」을 누른다. 세무대리인 신분증은 위치를 기억한다. 주민등록번호는 저장하지 않는다.
+  2. 로그인 뒤 Chrome에서 수임납세자 등록 화면을 직접 연다. 프로그램이 고객 정보를 채우면 나머지 칸을 확인하고 등록 단추를 직접 누른다. 등록 요청을 이미 마쳤으면 「등록 요청은 이미 마쳤음」을 골라 이 단계를 건너뛴다.
+  3. 프로그램이 신청서를 열어 입력하고 서류 3개를 올리면, 확인하고 「신청하기」를 직접 누른다.
+  4. 「접수됨」은 고객의 동의가 끝났다는 뜻이 아니다. 「알 수 없음」이면 다시 신청하지 말고 홈택스에서 확인한다. 확인한 뒤 「접수되지 않은 것을 확인함」이나 「접수된 것을 확인함」을 고르면 이어서 할 수 있다(기본은 「그대로 두기」). 접수되거나 창을 닫으면 세무대리인 신분증만 남기고 고객 칸을 모두 비운다. 기존 수임이 있으면 멈추고, 해지 후 등록으로 할지 묻는다.
 - 양도석사의 신고 버튼도 이 프로그램을 연다: `main.py hometax|wetax|batch [--tax 세목] [신고파일...]`.
 - 명령줄(이 폴더에서). `py -m …`으로 불러도 전용 환경 `.venv`로 한 번 다시 실행된다. 부른 쪽을 제한 시간·강제 종료로 끝내면 다시 실행된 쪽도 함께 끝나고, 그 명령이 띄운 전용 Chrome은 남는다. 전용 환경이 맞지 않으면 한 줄 안내(표준 출력 `ERROR …`, 표준 오류에 같은 글)를 내고 종료 코드 5로 끝난다. `.\.venv\Scripts\python.exe -m …`으로 바로 불러도 된다:
 
@@ -59,7 +65,7 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply "�
 로그인 정보의 원본은 공통 로그인 금고(`%LOCALAPPDATA%\JHLoginVault\`)이며, 재제출 방지 이력 위치(`%LOCALAPPDATA%\yangdoseoksa\`)만 고정한다.
 
 - `%LOCALAPPDATA%\JHLoginVault\`: 공통 로그인 금고 원본(`hometax`·`cert` DPAPI 암호문, 현재 Windows 사용자만 복호화)
-- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 재제출 방지 이력(`automation.json`)·받은 접수증·납부서의 위치(`received_files.json`)·잠금·실행 기록(`logs\`)
+- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 재제출 방지 이력(`automation.json`)·받은 접수증·납부서의 위치(`received_files.json`)·수임동의 신청 이력과 세무대리인 신분증 위치(`engagement.json`, 주민등록번호 없음)·잠금·실행 기록(`logs\`)
 - `%LOCALAPPDATA%\yangdoseoksa\hometax-chrome`, `wetax-chrome`, `wetax\`: 전용 Chrome 프로필·위택스 상태
 - `%LOCALAPPDATA%\yangdoseoksa\hometax_credentials.json`, `wetax_credentials.json`: 구형 이중 읽기 및 홈택스 조회용 호환 사본(금고 값으로 실제 로그인에 성공한 뒤 사용자 확인을 받아 정리하며 자동 삭제하지 않는다)
 
@@ -71,4 +77,4 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply "�
 node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs
 ```
 
-검사는 가상 자료만 쓴다. 실제 사이트 제출·접수의 증거가 아니다. 현재 검증 상태는 [제출 검증표](docs/taxfiling-verification-20261023.md), 범위와 근거는 [홈택스 결정 0011](docs/decisions/0011-hometax-submission.md)·[위택스 결정 0016](docs/decisions/0016-wetax-transfer-submission.md)에 있다.
+검사는 가상 자료만 쓴다. 실제 사이트 제출·접수의 증거가 아니다. 현재 검증 상태는 [제출 검증표](docs/taxfiling-verification-20261023.md), 범위와 근거는 [홈택스 결정 0011](docs/decisions/0011-hometax-submission.md)·[위택스 결정 0016](docs/decisions/0016-wetax-transfer-submission.md)·[수임동의 결정 0029](docs/decisions/0029-hometax-engagement-consent.md)에 있다.
