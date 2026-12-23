@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .batch import accept_file_drag, dropped_paths, open_batch_dialog
+from .engagement import open_engagement_dialog
 from .hometax import open_hometax_dialog
 from .wetax import open_wetax_dialog
 
@@ -32,6 +33,8 @@ class MainWindow(QWidget):
             ("위택스 신고", "개인지방소득세 양도소득분 신고 파일(.Y13)을 신고합니다.", lambda: self.open("wetax")),
             ("일괄 신고", "칸마다 한 사람의 신고 파일(.01·.Y13)과 PDF를 넣고 위택스 먼저 순서로 신고합니다.",
              lambda: self.open("batch")),
+            ("홈택스 수임동의 신청", "사업자가 아닌 개인 고객의 수임동의 신청서를 입력하고 서류 3개를 첨부합니다.",
+             lambda: self.open("engagement")),
         ]:
             button = QPushButton(text)
             button.setStyleSheet(style)
@@ -40,7 +43,7 @@ class MainWindow(QWidget):
             layout.addWidget(button)
 
     def open(self, kind: str, tax: str = "", files: list[Path] | None = None):
-        """kind: hometax·wetax·batch. files가 있으면 파일 칸을 채워 연다. 세목을 고르지 않으면 None."""
+        """kind: hometax·wetax·batch·engagement(파일을 받지 않는다). files가 있으면 파일 칸을 채워 연다. 세목을 고르지 않으면 None."""
         files = files or []
         if kind == "hometax":
             dialog = open_hometax_dialog(self, tax)
@@ -54,6 +57,8 @@ class MainWindow(QWidget):
             dialog = open_batch_dialog(self)
             if files:
                 dialog.add_and_report(files)
+        elif kind == "engagement":
+            dialog = open_engagement_dialog(self)
         else:
             raise ValueError(kind)
         return dialog

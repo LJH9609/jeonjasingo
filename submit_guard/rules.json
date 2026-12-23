@@ -1,8 +1,8 @@
 {
   "_comment": "제출 계열 판정 규칙(2026-12-18 감독 승인). Python(submit_guard)과 Node(wetax/submit_guard.mjs)가 함께 읽는다. 글자는 공백을 모두 뺀 뒤 견준다.",
-  "submit_words": ["제출", "신고하기", "접수하기", "서명"],
+  "submit_words": ["제출", "신고하기", "접수하기", "서명", "신청하기"],
   "allowed_labels": ["제출하러가기", "신고부속·증빙서류제출"],
-  "submit_dialog_pattern": "(제출|접수|서명)(하시겠|합니다|하겠습니다|할까|됩니다|하시려면|을진행|를진행)|그대로(신고서를)?제출",
+  "submit_dialog_pattern": "(제출|접수|서명|신청)(하시겠|합니다|하겠습니다|할까|됩니다|하시려면|을진행|를진행)|그대로(신고서를)?제출",
   "allowed_dialog_pattern": "로그아웃하시겠습니까",
   "dialog_buttons": ["확인", "예", "네", "취소", "아니오", "아니요", "ok", "yes", "no", "cancel"],
   "warning_dialog_text": "확인이필요한(경고/안내)메시지가있습니다",
