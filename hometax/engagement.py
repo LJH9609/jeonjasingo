@@ -4,6 +4,7 @@
 
   py -m hometax.engagement run               # 신청 내용은 표준 입력(JSON)으로만 받는다
   py -m hometax.engagement release <키>      # 「결과 모름」 풀기(사용자가 홈택스에서 접수되지 않은 것을 확인한 뒤에만)
+  py -m hometax.engagement accepted <키>     # 「결과 모름」을 접수됨으로 적기(사용자가 홈택스에서 접수된 것을 확인한 뒤에만)
 
 - 등록 요청 단추와 「신청하기」는 사용자가 Chrome에서 직접 누른다. 프로그램은 누른 뒤의 결과만 읽는다.
 - 기존 수임을 해지하고 등록하는 신청서(REPLACE)는 사용자가 고른 경우에만 연다.
@@ -47,7 +48,10 @@ REGISTER_URL = ""  # 등록 요청 화면의 주소는 모른다. 비어 있으�
 REGISTER_ACTION = "ATEABHAA001C01"  # 등록 요청이 보내는 요청 이름
 APPLY_ACTION = "ATEABHAA001C04"  # 「신청하기」가 보내는 요청 이름
 EXISTING_CODE = "ETECMZ0010"  # 신규 신청서가 기존 수임 때문에 거절될 때의 코드
-# 칸·단추마다 찾는 방법을 차례로 적는다. 보이는 것이 정확히 하나인 첫 방법을 쓴다.
+NEW_TITLE = re.compile(r"신규\s*수임")  # 신규 신청서의 제목에 있어야 하는 글자. 없으면 입력하지 않는다
+CANCEL_WORD = "해지"  # 신규 신청서 화면에 이 글자가 보이면 입력하지 않는다
+MENU_CODES = ("tmIdx", "tm2lIdx", "tm3lIdx")  # 주소에서 메뉴를 가리키는 값(REGISTER_URL을 채울 때 쓴다)
+# 칸·단추마다 찾는 방법들. 모든 방법이 찾은 것을 합쳐 보이는 것이 정확히 하나일 때만 쓴다.
 ELEMENTS = {
     "비사업자 선택": (lambda p: p.get_by_role("radio", name="비사업자", exact=True),),
     "등록 성명": (lambda p: p.get_by_role("textbox", name="성명", exact=True),
@@ -77,13 +81,15 @@ USER_WAIT = 1800.0  # 사용자가 단추를 누르기를 기다리는 초
 REPLY_WAIT = 90.0  # 요청이 나간 뒤 결과를 기다리는 초
 NOTICE_WAIT = 5.0  # 응답 뒤 화면 알림을 기다리는 초
 UPLOAD_WAIT = 60.0
+CHECK_WAIT = 1.0  # 의뢰인 「확인」 뒤 알림이 뜨는지 보는 초
+KEY_DELAY = 40  # 보안 입력칸에 한 글자씩 넣는 간격(밀리초)
 
 CUSTOMER_ID, CONSENT, AGENT_ID = "고객 신분증", "수임동의서", "세무대리인 신분증"
 SLOTS = (CUSTOMER_ID, CONSENT, AGENT_ID)
 _MAGIC = {".pdf": b"%PDF-", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG\r\n\x1a\n"}
 
-CHECK_TEXT = ("다시 신청하지 말고 홈택스에서 수임 신청 내역을 확인하세요. 접수되지 않은 것을 확인했을 때만 "
-              "신청 창에서 「결과 모름」을 풀고 다시 진행합니다.")
+CHECK_TEXT = ("다시 신청하지 말고 홈택스에서 수임 신청 내역을 확인하세요. 확인한 뒤 신청 창에서 "
+              "접수됐는지 아닌지를 고르면 이어서 할 수 있습니다.")
 CONSENT_TEXT = "접수는 고객의 동의가 끝났다는 뜻이 아닙니다. 동의 완료 여부는 홈택스에서 따로 확인하세요."
 REPLACE_TEXT = ("이 고객에게 이미 다른 수임이 있는 것으로 보입니다. 이어서 하려면 기존 수임을 해지하고 등록하는 신청서를 "
                 "내야 하며, 다른 세무사의 수임이 해지될 수 있습니다. 고객과 확인한 뒤 정하세요.")
@@ -98,6 +104,7 @@ class Answer:
     outcome: str
     message: str = ""
     existing: bool = False  # 기존 수임이 있다는 답
+    replied: bool = False  # 화면 알림이 아니라 요청의 응답으로 안 결과
 
 
 @dataclass(frozen=True)
@@ -210,11 +217,10 @@ class History:
         return self.entries.get(self.key, {})
 
     def unsettled(self) -> str:
-        """결과를 모르는 기록의 키. 수임동의서를 다시 스캔해도 놓치지 않게 같은 성명도 본다."""
-        for key, entry in self.entries.items():
-            if entry.get("status") in (REGISTERING, APPLYING) and (key == self.key or entry.get("name") == self.name):
-                return key
-        return ""
+        """결과를 모르는 기록의 키(이번 수임동의서 먼저). 다시 스캔해도 놓치지 않게 같은 성명도 본다."""
+        waiting = [key for key, entry in self.entries.items() if entry.get("status") in (REGISTERING, APPLYING)]
+        same = [key for key in waiting if self.entries[key].get("name") == self.name]
+        return self.key if self.key in waiting else next(iter(same), "")
 
     def put(self, status: str, existing: bool = False) -> None:
         self.entries[self.key] = {"status": status, "existing": existing, "name": self.name,
@@ -226,19 +232,29 @@ class History:
         _write_store(self.state)
 
 
-def release(key: str) -> str:
-    """사용자가 홈택스에서 접수되지 않은 것을 확인했을 때만 부른다. 결과를 모르는 단계 하나만 되돌린다."""
+def settle(key: str, accepted: bool) -> dict:
+    """사용자가 홈택스에서 확인한 결과를 「결과 모름」 기록에 적는다. 창에서 사용자가 고른 경우에만 부른다.
+
+    미접수면 그 단계 하나만 되돌린다. 접수됨이면 등록 요청은 신청서부터, 신청서는 접수됨으로 적는다."""
     with checkpoint.locked():
         state = read_store()
         entry = state.get("history", {}).get(key, {})
-        if entry.get("status") == REGISTERING:
-            state["history"].pop(key)
-        elif entry.get("status") == APPLYING:
-            entry["status"] = REGISTERED
-        else:
+        status = entry.get("status")
+        if status not in (REGISTERING, APPLYING):
             raise RuntimeError("「결과 모름」으로 남은 신청이 아닙니다. 풀 것이 없습니다.")
+        done = accepted and status == APPLYING
+        if status == REGISTERING and not accepted:
+            state["history"].pop(key)
+        else:
+            entry["status"] = DONE if done else REGISTERED
         _write_store(state)
-    return "「결과 모름」을 풀었습니다. 다시 진행할 수 있습니다."
+    if done:
+        message = f"접수됨으로 적었습니다. {CONSENT_TEXT}"
+    elif accepted:
+        message = "등록 요청을 접수됨으로 적었습니다. 다시 진행하면 신청서부터 시작합니다."
+    else:
+        message = "「결과 모름」을 풀었습니다. 다시 진행할 수 있습니다."
+    return {"status": "settled", "done": done, "message": message}
 
 
 # ---- 결과 판정 ----
@@ -287,7 +303,7 @@ def judge_reply(body: str, judge) -> Answer:
         return Answer(UNKNOWN)
     text = json.dumps(reply, ensure_ascii=False)  # 한글이 \uXXXX로 와도 문구를 알아보게 푼 글자로 본다
     answer = judge(text, result, code) if judge is judge_apply else judge(text, result)
-    return Answer(answer.outcome, answer.message or _safe(shown), answer.existing)
+    return Answer(answer.outcome, answer.message or _safe(shown), answer.existing, replied=True)
 
 
 def _safe(text: str) -> str:
@@ -306,7 +322,8 @@ class Watch:
         self.dialogs: list[str] = []
         self.windows: list = []
         self.sent_at = 0.0
-        self.posts = 0
+        self.posts = 0  # 홈택스로 나간 모든 요청
+        self.sends = 0  # 그 가운데 등록·신청 요청
         self.responses: list = []
         self.leaving = self.left = False
         self._handlers = (("dialog", self._dialog), ("popup", self.windows.append), ("request", self._request),
@@ -332,6 +349,7 @@ class Watch:
         if (urllib.parse.urlsplit(request.url).hostname or "").endswith("hometax.go.kr"):
             self.posts += 1
             if self.action in request.url:
+                self.sends += 1
                 self.sent_at = self.sent_at or time.monotonic()
 
     def _response(self, response) -> None:
@@ -352,13 +370,18 @@ class Watch:
         self.windows.clear()
 
 
+def _matches(page, name: str):
+    """모든 방법이 찾은 것을 합친, 보이는 요소들(같은 요소는 한 번)."""
+    first, *rest = (how(page) for how in ELEMENTS[name])
+    for other in rest:
+        first = first.or_(other)
+    return first.filter(visible=True)
+
+
 def _find(page, name: str):
-    """보이는 것이 정확히 하나인 요소. 없거나 여럿이면 None."""
-    for how in ELEMENTS[name]:
-        found = how(page).filter(visible=True)
-        if found.count() == 1:
-            return found
-    return None
+    """보이는 것이 정확히 하나인 요소. 없거나, 어느 방법으로든 둘 이상이면 None."""
+    found = _matches(page, name)
+    return found if found.count() == 1 else None
 
 
 def _need(page, watch: Watch, names: tuple[str, ...], timeout: float | None = None) -> list:
@@ -404,7 +427,7 @@ def _fill_person(fields: list, req: Request) -> None:
     for target, value in ((front, req.rrn[:6]), (back, req.rrn[6:])):
         target.click()
         target.fill("")
-        target.press_sequentially(value, delay=40)
+        target.press_sequentially(value, delay=KEY_DELAY)
     name.fill(req.name)
     if front.input_value() != req.rrn[:6] or len(back.input_value()) != 7 or name.input_value() != req.name:
         raise ScreenChanged("입력한 성명·주민등록번호가 화면 칸에 그대로 들어가지 않아 멈췄습니다.")
@@ -416,8 +439,7 @@ def _clear_person(page, watch: Watch) -> None:
         return
     try:
         for name in (*REGISTER_FIELDS[:2], *FORM_FIELDS[:2]):
-            target = _find(page, name)
-            if target is not None:
+            for target in _matches(page, name).all():
                 target.fill("", timeout=1000)
     except Exception:
         pass
@@ -483,6 +505,8 @@ def _read_result(page, watch: Watch, judge) -> Answer | None:
         if screen.outcome not in (UNKNOWN, reply.outcome):
             return Answer(UNKNOWN, "응답과 화면 알림이 서로 다릅니다.")
         return reply
+    if screen.outcome == REJECTED and watch.sends and time.monotonic() - watch.sent_at < REPLY_WAIT:
+        return None  # 요청이 나갔으면 화면 알림만으로 거절로 정하지 않고 응답을 기다린다
     if screen.outcome != UNKNOWN:
         return Answer(screen.outcome, screen.message or _safe(text), screen.existing)
     if watch.sent_at and time.monotonic() - watch.sent_at > REPLY_WAIT:
@@ -490,13 +514,29 @@ def _read_result(page, watch: Watch, judge) -> Answer | None:
     return None
 
 
-def _untouched(page, watch: Watch) -> bool:
-    """사용자가 누르지 않은 것이 확실한가. 화면을 첫 화면으로 옮겨 뒤늦게 누르는 일도 막는다."""
-    if watch.posts or watch.dialogs or popups.visible_messages(page) or login_module._cert_password(page) is not None:
-        return False
+def _leave(page, watch: Watch) -> bool:
+    """채워진 화면을 첫 화면으로 옮겨 뒤늦게 누르지 못하게 한다. 옮겨진 것을 확인하면 True."""
     watch.leaving = True
     page.goto(MAIN_URL, wait_until="domcontentloaded")
-    return watch.left and not watch.posts
+    return watch.left
+
+
+def _untouched(page, watch: Watch) -> bool:
+    """사용자가 누르지 않은 것이 확실한가. 화면을 옮겨 뒤늦게 누르는 일도 막는다."""
+    if watch.posts or watch.dialogs or popups.visible_messages(page) or login_module._cert_password(page) is not None:
+        return False
+    return _leave(page, watch) and not watch.posts
+
+
+def _confirm_rejection(page, watch: Watch, answer: Answer) -> Answer:
+    """거절로 끝내기 전에 화면을 옮긴다. 채워진 신청서가 남으면 사용자가 이어서 눌러 프로그램 모르게 접수될 수 있다.
+
+    거절이 확실한 것은 둘뿐이다: 요청 한 번에 거절 응답이 왔거나, 요청이 하나도 나가지 않고 화면이 거절했다."""
+    left = _leave(page, watch)
+    certain = watch.sends == 1 if answer.replied else not watch.posts
+    if left and certain:
+        return answer
+    return Answer(UNKNOWN, "화면에는 거절로 보이지만 신청이 나갔을 수 있습니다.")
 
 
 def wait_for_user(page, watch: Watch, judge, what: str) -> Answer:
@@ -512,7 +552,7 @@ def wait_for_user(page, watch: Watch, judge, what: str) -> Answer:
                 if not watch.responses and watch.sent_at:  # 화면 알림이 먼저 보였다. 응답도 잠깐 기다려 견준다
                     page.wait_for_timeout(2000)
                     answer = _read_result(page, watch, judge) or answer
-                return answer
+                return _confirm_rejection(page, watch, answer) if answer.outcome == REJECTED else answer
             cancelled = checkpoint.cancel_requested()
             if cancelled or time.monotonic() >= deadline:
                 if _untouched(page, watch):
@@ -539,6 +579,7 @@ def _register(req: Request, history: History) -> Answer:
             watch.hands_off = True
             _wait_register_screen(page)
             watch.end_browsing()
+            print(f"STEP 등록 요청 화면 확인(메뉴 코드 {_menu_codes(page.url)})", flush=True)
         try:
             person = _need(page, watch, ("비사업자 선택",))[0]
             _press(person, check=True)
@@ -553,6 +594,13 @@ def _register(req: Request, history: History) -> Answer:
             _clear_person(page, watch)
 
 
+def _menu_codes(url: str) -> str:
+    """주소에서 메뉴 코드만 꺼낸다. 그 밖의 주소는 개인정보가 들 수 있어 돌려주지 않는다."""
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    found = [(name, query.get(name, [""])[0]) for name in MENU_CODES]
+    return " ".join(f"{name}={value}" for name, value in found if re.fullmatch(r"[0-9]{2}|[0-9]{10}", value)) or "없음"
+
+
 def _wait_register_screen(page) -> None:
     deadline = time.monotonic() + MENU_WAIT
     while _find(page, "비사업자 선택") is None:
@@ -564,6 +612,21 @@ def _wait_register_screen(page) -> None:
         page.wait_for_timeout(500)
 
 
+def _require_new_form(page, watch: Watch) -> None:
+    """신규 신청서의 제목이 보이고 「해지」가 어디에도 보이지 않을 때만 지나간다. 메뉴·단추의 글자는 제목으로 보지 않는다."""
+    title = page.get_by_text(NEW_TITLE).and_(page.locator(":not(a, a *, button, button *, nav *, input)"))
+    deadline = time.monotonic() + SCREEN_WAIT
+    while True:
+        stop_if_unexpected(page, watch)
+        if c._visible(page, CANCEL_WORD):
+            raise ScreenChanged("신규 신청서여야 할 화면에 「해지」가 보여 입력하지 않고 멈췄습니다. Chrome 화면을 확인하세요.")
+        if title.filter(visible=True).count():
+            return
+        if time.monotonic() >= deadline:
+            raise ScreenChanged("신규 신청서의 제목을 찾지 못해 입력하지 않고 멈췄습니다. Chrome 화면의 제목을 확인하세요.")
+        page.wait_for_timeout(300)
+
+
 def _apply(req: Request, history: History, form: str) -> Answer:
     with hometax_page() as page, Watch(page) as watch:
         print("STEP 신청서 화면" + ("(기존 수임 해지 후 등록)" if form == REPLACE else "(신규)"), flush=True)
@@ -571,12 +634,11 @@ def _apply(req: Request, history: History, form: str) -> Answer:
         popups.handle(page)
         try:
             fields = _need(page, watch, (*FORM_FIELDS, "의뢰인 확인 단추"))
-            headings = page.get_by_role("heading").filter(visible=True).filter(has_text="해지")
-            if form == NEW and headings.count():
-                raise ScreenChanged("신규 신청서가 아니라 해지가 들어간 화면이 열려 멈췄습니다.")
+            if form == NEW:
+                _require_new_form(page, watch)
             _fill_person(fields[:3], req)
             _press(fields[3])
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(CHECK_WAIT * 1000)
             stop_if_unexpected(page, watch)
             print("STEP 서류 첨부", flush=True)
             _attach(page, watch, req.files)
@@ -593,8 +655,10 @@ def _result(status: str, stage: str, message: str, key: str = "") -> dict:
     return {"status": status, "stage": stage, "message": message, "key": key}
 
 
-def _unknown(stage: str, detail: str, key: str) -> dict:
-    return _result(UNKNOWN, stage, f"{detail} {CHECK_TEXT}".strip(), key)
+def _unknown(stage: str, detail: str, history: History, key: str) -> dict:
+    """「알 수 없음」 결과. 창이 어느 신청을 묻는지 보이도록 기록의 시각과 이번 수임동의서의 것인지를 함께 준다."""
+    return {**_result(UNKNOWN, stage, f"{detail} {CHECK_TEXT}".strip(), key),
+            "at": history.entries.get(key, {}).get("at", ""), "own": key == history.key}
 
 
 def engage(req: Request) -> dict:
@@ -602,7 +666,9 @@ def engage(req: Request) -> dict:
         history = History(req)
         key = history.unsettled()
         if key:
-            return _unknown("전 신청", "이 고객(또는 같은 성명)의 앞선 신청 결과를 모릅니다.", key)
+            stage = "등록 요청" if history.entries[key]["status"] == REGISTERING else "신청서"
+            who = "이 수임동의서로 낸" if key == history.key else "같은 성명의"
+            return _unknown(stage, f"{who} 앞선 신청의 결과를 모릅니다.", history, key)
         entry = history.entry()
         if entry.get("status") == DONE:
             raise RuntimeError("이 수임동의서로 낸 신청은 이미 접수됐습니다. 홈택스에서 확인하세요. 다시 신청하지 않습니다.")
@@ -620,7 +686,7 @@ def engage(req: Request) -> dict:
                 history.drop()
                 raise
             if answer.outcome == UNKNOWN:
-                return _unknown("등록 요청", answer.message, history.key)
+                return _unknown("등록 요청", answer.message, history, history.key)
             if answer.outcome == REJECTED:
                 history.drop()
                 return _result(REJECTED, "등록 요청", answer.message)
@@ -635,7 +701,7 @@ def engage(req: Request) -> dict:
             history.put(REGISTERED, existing=req.replace)
             raise
         if answer.outcome == UNKNOWN:
-            return _unknown("신청서", answer.message, history.key)
+            return _unknown("신청서", answer.message, history, history.key)
         if answer.outcome == ACCEPTED:
             history.put(DONE)
             return _result(ACCEPTED, "신청서", CONSENT_TEXT)
@@ -648,15 +714,15 @@ def engage(req: Request) -> dict:
 def main(argv: list[str]) -> int:
     """마지막 줄에 `RESULT {json}`, 신청하지 않고 멈췄으면 `ERROR 사유`."""
     sys.stdout.reconfigure(encoding="utf-8")
-    if argv != ["run"] and not (len(argv) == 2 and argv[0] == "release"):
+    if argv != ["run"] and not (len(argv) == 2 and argv[0] in ("release", "accepted")):
         print(__doc__)
         return 2
     with runlog.recording("engagement") as log:
         try:
-            if argv[0] == "release":
-                result = {"status": "released", "message": release(argv[1])}
-            else:
+            if argv[0] == "run":
                 result = engage(parse_request(sys.stdin.buffer.read()))
+            else:
+                result = settle(argv[1], accepted=argv[0] == "accepted")
         except credentials.NeedLoginError as exc:
             print(f"NEED_LOGIN {exc.item_ref}")
             print(f"ERROR {exc}")

@@ -60,7 +60,7 @@ def site(browser, tmp_path, monkeypatch):
     """가짜 홈택스. register·form은 화면, replies는 요청 이름별 응답(None이면 답하지 않음), posts는 받은 요청."""
     page = browser.new_page()
     site = types.SimpleNamespace(
-        page=page, posts=[], files=make_files(tmp_path), labels=list(e.SLOTS), heading="신규 수임 신청",
+        page=page, posts=[], opened=[], files=make_files(tmp_path), labels=list(e.SLOTS), heading="신규 수임 신청",
         after_check="", register_user=PRESS_REGISTER, form_user=PRESS_APPLY, register_html=REGISTER,
         replies={e.REGISTER_ACTION: {"result": "S", "msg": "등록이 완료되었습니다."},
                  e.APPLY_ACTION: {"result": "S", "msg": ""}})
@@ -76,6 +76,7 @@ def site(browser, tmp_path, monkeypatch):
             if reply is None:
                 return route.abort()
             return route.fulfill(content_type="application/json; charset=utf-8", body=json.dumps({"resultMsg": reply}))
+        site.opened.append(url)
         if "register" in url:
             body = site.register_html.replace("USER", site.register_user)
         elif "tm3lIdx=" in url:
@@ -95,6 +96,9 @@ def site(browser, tmp_path, monkeypatch):
     monkeypatch.setattr(e, "SCREEN_WAIT", 2.0)
     monkeypatch.setattr(e, "UPLOAD_WAIT", 3.0)
     monkeypatch.setattr(e, "NOTICE_WAIT", 1.0)
+    monkeypatch.setattr(e, "USER_WAIT", 8.0)  # 멈춰야 할 시험이 멈추지 않아도 30분을 기다리지 않는다
+    monkeypatch.setattr(e, "CHECK_WAIT", 0.3, raising=False)
+    monkeypatch.setattr(e, "KEY_DELAY", 0, raising=False)
     monkeypatch.setattr(e.c, "_login_or_raise", lambda: None)
     monkeypatch.setattr(checkpoint, "locked", contextlib.nullcontext)
     monkeypatch.setattr(certificate, "confirm_before_submit", lambda name: "확인함")
@@ -184,7 +188,7 @@ def test_request_without_an_answer_is_unknown_and_blocks_a_second_try(site, monk
 def test_existing_engagement_stops_and_only_the_users_choice_opens_the_other_form(site):
     site.replies[e.APPLY_ACTION] = {"result": "F", "code": e.EXISTING_CODE, "msg": "기존 수임"}
     assert site.run(registered=True)["status"] == e.CHOICE
-    assert "0612080000" in site.page.url
+    assert "0612080000" in site.opened[-2] and site.page.url == e.MAIN_URL  # 거절된 신청서는 남겨 두지 않는다
     site.heading, site.replies[e.APPLY_ACTION] = "기존 수임 해지 후 등록", {"result": "S"}
     assert site.run(replace=True)["status"] == e.ACCEPTED
     assert "0612100000" in site.page.url
@@ -197,7 +201,7 @@ def test_rejection_message_hides_numbers(site):
     assert "900101" not in result["message"] and "1234567" not in result["message"]
 
 
-def test_waits_for_the_user_to_open_the_register_screen(site, monkeypatch):
+def test_waits_for_the_user_to_open_the_register_screen(site, monkeypatch, capsys):
     """등록 화면 주소를 모를 때: 첫 화면에서 기다렸다가 사용자가 연 화면을 알아보고 채운다."""
     monkeypatch.setattr(e, "REGISTER_URL", "")
     find, tries = e._find, []
@@ -205,7 +209,64 @@ def test_waits_for_the_user_to_open_the_register_screen(site, monkeypatch):
     def user_opens_it(page, name):
         tries.append(name)
         if len(tries) == 2:
-            page.goto("https://hometax.go.kr/register")
+            page.goto("https://hometax.go.kr/register?tmIdx=06&tm3lIdx=0612345678&nm=secret")
         return find(page, name)
     monkeypatch.setattr(e, "_find", user_opens_it)
     assert site.run()["status"] == e.ACCEPTED
+    out = capsys.readouterr().out
+    assert "메뉴 코드 tmIdx=06 tm3lIdx=0612345678)" in out  # 첫 실제 신청 때 REGISTER_URL을 채울 단서
+    assert "secret" not in out and "hometax.go.kr" not in out
+
+
+# --- PR 16 검토 반영 ---
+
+def test_more_than_one_match_by_any_way_is_not_found(site):
+    site.page.set_content("<input title='대표자 주민등록번호 앞자리'><input title='주민등록번호 앞자리'>"
+                          "<input id='third' aria-label='주민등록번호'>")
+    assert e._find(site.page, "등록 주민등록번호 앞자리") is None
+    site.page.set_content("<input title='주민등록번호 앞자리'><input aria-label='주민등록번호'>")  # 방법마다 하나씩이어도 둘이다
+    assert e._find(site.page, "등록 주민등록번호 앞자리") is None
+    site.page.set_content("<input title='의뢰인 성명'>")  # 두 방법이 같은 칸을 찾은 것은 하나다
+    assert e._find(site.page, "의뢰인 성명") is not None
+
+
+@pytest.mark.parametrize("heading, told", [
+    ("</h2><div>기존 세무대리인 수임 해지 후 등록 신청</div><h2>", "해지"),
+    ("신규 수임 신청</h2><div>기존 수임 해지</div><h2>", "해지"),
+    ("세무대리정보 이용 신청", "제목"),
+    ("</h2><a>신규 수임 신청</a><button>신규 수임</button><h2>", "제목"),
+])
+def test_form_is_not_filled_unless_it_is_surely_the_new_one(site, heading, told):
+    site.heading, site.form_user = heading, ""
+    with pytest.raises(e.ScreenChanged, match=told):
+        site.run(registered=True)
+    assert site.page.evaluate("[...document.querySelectorAll('input')].every(i => !i.value) && !window.checked")
+    assert site.posts == []
+
+
+NOTICE = """setInterval(() => { const n = [...document.querySelectorAll('.up')].filter(s => s.textContent).length;
+  if (n === 3 && !window.told) { window.told = 1; setTimeout(() => { SENDdocument.body.insertAdjacentHTML('beforeend',
+  '<div id="n_wframe">서류를 확인하세요. 신청할 수 없습니다.<input type="button" id="n_wframe_btn_confirm" value="확인"></div>');
+  }, 800); } }, 200);"""
+
+
+def test_rejection_shown_only_on_screen_leaves_no_filled_form_behind(site):
+    site.form_user = NOTICE.replace("SEND", "")
+    assert site.run(registered=True)["status"] == e.REJECTED
+    assert site.page.url == e.MAIN_URL and site.page.locator("#go").count() == 0  # 이어서 누를 신청서가 없다
+    assert site.posts == []
+
+
+@pytest.mark.parametrize("action, reply", [(e.APPLY_ACTION, None), ("OTHER", {"result": "S"})])
+def test_rejection_on_screen_is_unknown_once_any_request_went_out(site, monkeypatch, action, reply):
+    monkeypatch.setattr(e, "REPLY_WAIT", 1.0)
+    site.replies[action] = reply
+    site.form_user = NOTICE.replace("SEND", f"send('{action}');")
+    assert site.run(registered=True)["status"] == e.UNKNOWN
+    assert site.run(registered=True)["status"] == e.UNKNOWN and site.posts == [action]
+
+
+def test_rejected_reply_also_leaves_no_filled_form_behind(site):
+    site.replies[e.APPLY_ACTION] = {"result": "F", "msg": "서류를 확인하세요"}
+    assert site.run(registered=True)["status"] == e.REJECTED
+    assert site.page.url == e.MAIN_URL

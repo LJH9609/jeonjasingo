@@ -165,12 +165,12 @@ def test_unknown_result_blocks_until_the_user_releases_it(flow, files, stage, af
     again = flow.run()
     assert again["status"] == e.UNKNOWN and again["key"] == first["key"] and len(flow.calls) == done
     files[e.CONSENT].write_bytes(b"%PDF-1.7 synthetic")
-    e.release(first["key"])
+    e.settle(first["key"], accepted=False)
     setattr(flow, stage, e.Answer(e.ACCEPTED))
     assert flow.run()["status"] == e.ACCEPTED
     assert flow.calls[done:] == after
     with pytest.raises(RuntimeError, match="풀 것이 없습니다"):
-        e.release(first["key"])
+        e.settle(first["key"], accepted=False)
 
 
 @pytest.mark.parametrize("where", ["register", "apply"])
@@ -262,7 +262,7 @@ def test_dialog_separates_accepted_from_consent_and_clears_the_number(dialog):
 
 
 @pytest.mark.parametrize("answer, runs", [("No", 0), ("Yes", 1)])
-def test_dialog_asks_before_replacing_and_before_releasing(dialog, monkeypatch, answer, runs):
+def test_dialog_asks_before_replacing(dialog, monkeypatch, answer, runs):
     asked = []
 
     def question(_parent, _title, text, _buttons, default):
@@ -274,10 +274,6 @@ def test_dialog_asks_before_replacing_and_before_releasing(dialog, monkeypatch, 
     assert "해지될 수 있습니다" in asked[0] and len(dialog.runs) == runs
     if runs:
         assert json.loads(dialog.runs[0][1])["replace"] is True
-    dialog.runs.clear()
-    finish(dialog, status=e.UNKNOWN, stage="신청서", message=e.CHECK_TEXT, key="abc")
-    assert "알 수 없음" in dialog.summary.text()
-    assert dialog.runs == ([(["release", "abc"], b"")] if runs else [])
 
 
 def test_dialog_cancel_is_graceful_only_while_waiting_for_the_user(dialog, tmp_path, monkeypatch):
@@ -307,3 +303,79 @@ def test_main_window_opens_the_dialog_once_and_closing_clears_the_number(files):
     opened.reject()
     assert opened.rrn.text() == ""
     window.close()
+
+
+# --- PR 16 검토 반영 ---
+
+def customer_fields(window):
+    return [window.name.text(), window.rrn.text(), window.paths[e.CUSTOMER_ID].text(), window.paths[e.CONSENT].text()]
+
+
+@pytest.mark.parametrize("end", ["accepted", "close"])
+def test_customer_fields_are_emptied_so_papers_never_reach_the_next_customer(dialog, files, end):
+    dialog.registered.setChecked(True)
+    if end == "accepted":
+        finish(dialog, status=e.ACCEPTED, stage="신청서", message=e.CONSENT_TEXT, key="")
+    else:
+        dialog.reject()
+    assert customer_fields(dialog) == ["", "", "", ""] and not dialog.registered.isChecked()
+    assert dialog.paths[e.AGENT_ID].text() == str(files[e.AGENT_ID])
+
+
+@pytest.mark.parametrize("status", [e.REJECTED, e.UNKNOWN, e.CHOICE])
+def test_customer_fields_stay_when_the_user_has_to_continue(dialog, monkeypatch, status):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    before = customer_fields(dialog)
+    finish(dialog, status=status, stage="신청서", message="", key="")
+    assert customer_fields(dialog) == before and all(before)
+
+
+@pytest.mark.parametrize("stage, status, calls", [
+    ("register", e.REGISTERED, ["register", e.NEW]),  # 등록 요청이 접수된 것이면 신청서부터
+    ("apply", e.DONE, ["register", e.NEW]),
+])
+def test_user_can_record_that_an_unknown_one_was_accepted(flow, stage, status, calls):
+    setattr(flow, stage, e.Answer(e.UNKNOWN))
+    key = flow.run()["key"]
+    result = e.settle(key, accepted=True)
+    assert e.read_store()["history"][key]["status"] == status and result["done"] is (stage == "apply")
+    if stage == "apply":
+        with pytest.raises(RuntimeError, match="이미 접수"):
+            flow.run()
+    else:
+        assert flow.run()["status"] == e.ACCEPTED
+    assert flow.calls == calls
+
+
+def test_unknown_result_tells_when_and_whether_it_is_another_consent_form(flow, files):
+    flow.apply = e.Answer(e.UNKNOWN)
+    first = flow.run()
+    assert first["own"] is True and first["at"] == e.read_store()["history"][first["key"]]["at"]
+    files[e.CONSENT].write_bytes(b"%PDF-1.7 same name, another person")
+    other = flow.run()
+    assert other["own"] is False and other["at"] == first["at"] and "같은 성명" in other["message"]
+
+
+@pytest.mark.parametrize("own, shown", [(True, "이 수임동의서로 낸 신청"), (False, "같은 성명의 앞선 신청")])
+@pytest.mark.parametrize("command", ["", "release", "accepted"])
+def test_dialog_shows_which_application_it_asks_about(dialog, monkeypatch, own, shown, command):
+    asked = []
+    monkeypatch.setattr(dialog, "choose_settle", lambda text: asked.append(text) or command)
+    finish(dialog, status=e.UNKNOWN, stage="신청서", message="", key="abc", at="2026-12-23 10:20:30", own=own)
+    assert shown in asked[0] and "2026-12-23 10:20:30" in asked[0]
+    assert dialog.runs == ([([command, "abc"], b"")] if command else [])
+    finish(dialog, status="settled", done=command == "accepted", message="적었습니다")
+    assert (customer_fields(dialog) == ["", "", "", ""]) is (own and command == "accepted")
+
+
+def test_settle_question_changes_nothing_by_default(dialog):
+    box, commands = dialog.settle_box("시험")
+    assert sorted(commands.values()) == ["accepted", "release"]
+    assert box.defaultButton() not in commands and box.escapeButton() is box.defaultButton()
+    box.deleteLater()
+
+
+def test_only_menu_codes_are_taken_from_the_address():
+    url = f"https://hometax.go.kr/w.html?w2xPath=/ui&tmIdx=06&tm2lIdx=0612000000&tm3lIdx=0612345678&resno={RRN}&nm=%EA%B0%80"
+    assert e._menu_codes(url) == "tmIdx=06 tm2lIdx=0612000000 tm3lIdx=0612345678"
+    assert e._menu_codes(f"https://hometax.go.kr/w.html?tm3lIdx={RRN}") == "없음"

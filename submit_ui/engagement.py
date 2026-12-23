@@ -1,7 +1,8 @@
 """홈택스 수임동의 신청 창: 고객 성명·주민등록번호와 서류 3개를 받아 `hometax.engagement`를 별도 프로세스로 돌린다.
 
 등록 요청 단추와 「신청하기」는 사용자가 Chrome에서 직접 누른다. 주민등록번호는 그 프로세스의 표준 입력으로만 넘기고,
-명령 인수·기록칸·파일에 남기지 않는다. 접수되거나 창을 닫으면 칸에서도 지운다.
+명령 인수·기록칸·파일에 남기지 않는다. 접수되거나 창을 닫으면 고객 칸을 모두
+비워 앞 고객의 서류가 다음 고객의 신청서에 올라가지 않게 한다.
 """
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ class EngagementDialog(QDialog):
         self.output = ""
         self.cancel_file = ""
         self.cancelled = False
+        self.asked_own = False  # 마지막으로 물은 「결과 모름」이 지금 칸에 든 고객의 것인가
 
         layout = QVBoxLayout(self)
         grid = QGridLayout()
@@ -134,6 +136,12 @@ class EngagementDialog(QDialog):
         texts = {slot: field.text().strip().strip('"') for slot, field in self.paths.items()}
         return {slot: Path(text) for slot, text in texts.items() if text}
 
+    def clear_customer(self) -> None:
+        """고객 칸을 모두 비운다. 세무대리인 신분증만 남긴다."""
+        for field in (self.name, self.rrn, self.paths[engagement.CUSTOMER_ID], self.paths[engagement.CONSENT]):
+            field.clear()
+        self.registered.setChecked(False)
+
     def set_busy(self, busy: bool) -> None:
         for widget in (self.start_button, self.name, self.rrn, self.registered, self.login_settings_button,
                        *self.paths.values(), *self.browse_buttons):
@@ -210,13 +218,15 @@ class EngagementDialog(QDialog):
             self.show_stopped(error)
             return
         message, stage = result.get("message", ""), result.get("stage", "")
-        if status == "released":
+        if status == "settled":
+            if result.get("done") and self.asked_own:
+                self.clear_customer()
             self.show_summary(message)
         elif status == engagement.ACCEPTED:
-            self.rrn.clear()
+            self.clear_customer()
             self.show_summary(f"접수됨(고객 동의는 미확인). {message}")
         elif status == engagement.REJECTED:
-            self.show_summary(f"거절됨({stage}). {message or 'Chrome 화면에서 사유를 확인하세요.'}", alert=True)
+            self.show_summary(f"거절됨({stage}). {message or '홈택스가 사유를 알리지 않았습니다.'}", alert=True)
         elif status == engagement.CHOICE:
             self.show_summary(f"멈춤: 기존 수임이 있습니다. {message}", alert=True)
         else:
@@ -225,7 +235,7 @@ class EngagementDialog(QDialog):
         if status == engagement.CHOICE:
             self.ask_replace(message)
         elif status == engagement.UNKNOWN and result.get("key"):
-            self.ask_release(result["key"])
+            self.ask_settle(result)
 
     def show_stopped(self, error: str) -> None:
         """결과 없이 끝났다. 사용자가 누를 수 있던 때였으면 신청하지 않았다고 말하지 않는다."""
@@ -244,14 +254,32 @@ class EngagementDialog(QDialog):
         if answer == QMessageBox.StandardButton.Yes:
             self.start(replace=True)
 
-    def ask_release(self, key: str) -> None:
-        answer = QMessageBox.question(
-            self, TITLE, "신청 결과를 모릅니다. 다시 신청하면 두 번 접수될 수 있습니다.\n\n"
-            "홈택스에서 이 신청이 접수되지 않은 것을 직접 확인했습니까?\n"
-            "「예」를 누르면 다시 진행할 수 있게 풉니다. 확인하지 않았으면 「아니요」를 누르세요.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if answer == QMessageBox.StandardButton.Yes:
-            self.run("「결과 모름」 풀기", ["release", key])
+    def ask_settle(self, result: dict) -> None:
+        """「결과 모름」을 홈택스에서 확인한 대로 적게 한다. 고르지 않으면 아무것도 바꾸지 않는다."""
+        self.asked_own = bool(result.get("own"))
+        which = ("이 수임동의서로 낸 신청" if self.asked_own else
+                 "같은 성명의 앞선 신청(지금 고객이 아니라 성명이 같은 다른 고객일 수 있습니다)")
+        command = self.choose_settle(
+            f"결과를 모르는 신청이 있습니다.\n\n대상: {which}\n단계: {result.get('stage', '')}\n"
+            f"시각: {result.get('at') or '모름'}\n\n"
+            "홈택스에서 이 신청을 직접 확인한 결과를 고르세요. 확인하지 않았으면 「그대로 두기」를 누르세요.")
+        if command:
+            self.run("「결과 모름」 정리", [command, result["key"]])
+
+    def settle_box(self, text: str) -> tuple[QMessageBox, dict]:
+        """질문 창과 단추별 명령. 기본 단추와 닫기는 「그대로 두기」다."""
+        box = QMessageBox(QMessageBox.Icon.Warning, TITLE, text, parent=self)
+        keep = box.addButton("그대로 두기", QMessageBox.ButtonRole.RejectRole)
+        commands = {box.addButton("접수되지 않은 것을 확인함", QMessageBox.ButtonRole.ActionRole): "release",
+                    box.addButton("접수된 것을 확인함", QMessageBox.ButtonRole.ActionRole): "accepted"}
+        box.setDefaultButton(keep)
+        box.setEscapeButton(keep)
+        return box, commands
+
+    def choose_settle(self, text: str) -> str:
+        box, commands = self.settle_box(text)
+        box.exec()
+        return commands.get(box.clickedButton(), "")
 
     def running(self) -> bool:
         return self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning
@@ -277,7 +305,7 @@ class EngagementDialog(QDialog):
         if self.running():
             QMessageBox.information(self, TITLE, "진행 중입니다. 멈추려면 「취소」를 누르세요.")
             return
-        self.rrn.clear()
+        self.clear_customer()
         super().reject()
 
 
