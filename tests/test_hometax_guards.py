@@ -181,6 +181,7 @@ def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
 def test_list_that_changed_while_the_user_window_was_open_is_not_submitted(user_says_yes, tmp_path, monkeypatch):
     """「예」를 누르는 사이 다른 신고가 목록에 늘었다. 단추를 누르지 않고 이력도 남기지 않는다."""
     filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
     rows = [row]
     monkeypatch.setattr(conversion, "_pending_rows", lambda page: [replace(r, listed=len(rows)) for r in rows])
     approved = conversion.submit_guard.user_approved
