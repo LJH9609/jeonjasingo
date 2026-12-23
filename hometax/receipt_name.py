@@ -78,15 +78,19 @@ def suggested_name(pdf: Path) -> str:
     return result["name"]
 
 
+class NotThisFiling(RenameUnavailable):
+    """읽은 성명이나 서식이 이 신고의 것과 다르다. 이름만 못 바꾼 것과 달리 남의 파일일 수 있다."""
+
+
 DUE_DATE_MARK = "까지 납부"  # 파일명변경기 PdfItem.filename(include_due_date=True)가 납부기한을 붙인 모양
 
 
 def check_name(name: str, owner: str = "", kind: str = "") -> None:
     """파일명변경기가 정한 이름이 이 신고의 것인지 본다. owner는 신고 파일의 신고인 성명, kind는 「접수증」·「납부서」."""
     if owner and not name.startswith(f"{owner}님 "):
-        raise RenameUnavailable(f"파일명변경기가 읽은 이름({name})의 성명이 신고인({owner})과 다릅니다")
+        raise NotThisFiling(f"파일명변경기가 읽은 이름({name})의 성명이 신고인({owner})과 다릅니다")
     if kind and kind not in name:
-        raise RenameUnavailable(f"파일명변경기가 이 파일을 {kind}로 읽지 않았습니다({name})")
+        raise NotThisFiling(f"파일명변경기가 이 파일을 {kind}로 읽지 않았습니다({name})")
     # 납부서는 이름의 납부기한으로 분납 두 장을 구별한다(docs/handoff-renamer.md 4절). 기한을 못 읽은 이름으로 바꾸면
     # 「…납부서.pdf」·「…납부서 (2).pdf」가 되어 구별할 수 없으므로 받은 이름(몇 번째 납부서인지 남아 있다)을 그대로 둔다.
     if kind == "납부서" and DUE_DATE_MARK not in name:
@@ -113,11 +117,17 @@ def rename_receipt(pdf: Path, owner: str = "", kind: str = "") -> Path:
 OUTPUT_KINDS = {"receipt": "접수증", "payment": "납부서"}
 
 
-def rename_outputs(saved: dict, owner: str = "") -> list[str]:
+def output_keys(saved: dict) -> list[str]:
+    """saved에서 받은 파일의 경로가 든 칸: 접수증(receipt)·납부서(payment, payment_2…)."""
+    return [k for k in saved if k == "receipt" or k.startswith("payment") and k != "payment_error"]
+
+
+def rename_outputs(saved: dict, owner: str = "", doubtful: set | None = None) -> list[str]:
     """saved의 접수증(receipt)·납부서(payment, payment_2…) 경로를 파일명변경기 이름으로 바꾸고 saved를 고친다.
-    파일이 없거나 바꾸지 못한 것은 그대로 두고 사유 목록을 돌려준다(빈 목록이면 모두 바꿨다)."""
+    파일이 없거나 바꾸지 못한 것은 그대로 두고 사유 목록을 돌려준다(빈 목록이면 모두 바꿨다).
+    doubtful을 주면 이 신고의 것이 아닐 수 있는 칸 이름을 거기에 담는다."""
     problems = []
-    for key in [k for k in saved if k == "receipt" or k.startswith("payment") and k != "payment_error"]:
+    for key in output_keys(saved):
         kind = OUTPUT_KINDS["receipt" if key == "receipt" else "payment"]
         path = Path(saved[key])
         if not path.is_file():
@@ -127,6 +137,8 @@ def rename_outputs(saved: dict, owner: str = "") -> list[str]:
             renamed = rename_receipt(path, owner, kind)
         except RenameUnavailable as exc:
             problems.append(f"{kind} {path.name}: {exc}")
+            if doubtful is not None and isinstance(exc, NotThisFiling):
+                doubtful.add(key)
             continue
         saved[key] = str(renamed)
         print(f"{kind}: {renamed}", flush=True)

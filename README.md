@@ -59,7 +59,7 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply "�
 로그인 정보의 원본은 공통 로그인 금고(`%LOCALAPPDATA%\JHLoginVault\`)이며, 재제출 방지 이력 위치(`%LOCALAPPDATA%\yangdoseoksa\`)만 고정한다.
 
 - `%LOCALAPPDATA%\JHLoginVault\`: 공통 로그인 금고 원본(`hometax`·`cert` DPAPI 암호문, 현재 Windows 사용자만 복호화)
-- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 재제출 방지 이력(`automation.json`)·잠금·실행 기록(`logs\`)
+- `%LOCALAPPDATA%\yangdoseoksa\hometax\`: 재제출 방지 이력(`automation.json`)·받은 접수증·납부서의 위치(`received_files.json`)·잠금·실행 기록(`logs\`)
 - `%LOCALAPPDATA%\yangdoseoksa\hometax-chrome`, `wetax-chrome`, `wetax\`: 전용 Chrome 프로필·위택스 상태
 - `%LOCALAPPDATA%\yangdoseoksa\hometax_credentials.json`, `wetax_credentials.json`: 구형 이중 읽기 및 홈택스 조회용 호환 사본(금고 값으로 실제 로그인에 성공한 뒤 사용자 확인을 받아 정리하며 자동 삭제하지 않는다)
 

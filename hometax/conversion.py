@@ -32,7 +32,7 @@ from pathlib import Path
 import submit_guard
 from submit_guard import certificate
 
-from . import checkpoint, credentials, login as login_module, popups, runlog
+from . import checkpoint, credentials, login as login_module, popups, received, runlog
 from .amounts import file_amounts, installment
 from .browser import MAIN_URL, hometax_page
 from .login import login
@@ -928,7 +928,9 @@ def _main(argv: list[str], log: Path | None) -> int:
             tax = next((name for name, (_, code) in TAXES.items() if code and form.startswith(code)), "")
             saved = submit(filing, Path(argv[2]))
         if argv[:1] in (["saved"], ["submit"]):
-            problems = rename_outputs(saved, _owner(filing) if filing is not None else "")
+            doubtful: set[str] = set()
+            problems = rename_outputs(saved, _owner(filing) if filing is not None else "", doubtful)
+            received.record(saved, doubtful)  # 양도석사가 사건에서 열 수 있게 위치를 적는다. 실패해도 결과는 그대로다
             if problems:  # 접수는 끝났다. 완료로 넘기지 않고 빠진 것을 결과에 남긴다(docs/handoff-renamer.md)
                 saved["rename_error"] = " / ".join(problems) + " " + rename_hint(tax)
             if "payment_error" in saved:
