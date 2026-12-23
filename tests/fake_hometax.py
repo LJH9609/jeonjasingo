@@ -45,6 +45,12 @@ $('verify').onclick = () => {
   if (C.oldAfterClick) setTimeout(() => paint(C.oldAfterClick), C.oldAfterClickAt);
   if (!C.never) answer(C.doneAt, () => paint(mine));
 };
+function popup(then) {   // 화면 안 알림(WebSquare confirm)의 짜임
+  const box = document.createElement('div'); box.id = 'p1_wframe'; box.innerText = '정상 변환된 신고서를 제출합니다';
+  const ok = document.createElement('input'); ok.type = 'button'; ok.id = 'p1_wframe_btn_confirm'; ok.value = '확인';
+  ok.onclick = () => { box.remove(); window.hits.push('confirmed'); if (then) then(); };
+  box.appendChild(ok); document.body.appendChild(box);
+}
 function draw(rows, total) {
   $('list').innerText = '[전자파일 제출하기] 버튼 누른 후 접수증을 꼭 확인하셔야 합니다.\\n' + rows.map((r, i) =>
     [i+1,'상호(성명)',r.name,'사업자(주민) 등록번호',r.id,'과세년월',r.period||'2026년1월','신고구분',r.kind||'정기','신고서종류',r.form,

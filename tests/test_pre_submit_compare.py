@@ -143,6 +143,11 @@ class Page:
     def goto(self, url):
         self.moved.append(url)
 
+    def on(self, event, handler):
+        pass
+
+    remove_listener = on
+
 
 @contextmanager
 def _null():
@@ -312,17 +317,30 @@ def test_policy_can_show_only_but_never_without_a_person_or_a_matching_filing(tm
     assert "신고유형" in compare_with_file("증여세", filing, listed(filing_type="수정신고"))[1]
 
 
-def test_saved_pair_is_bound_to_every_compared_value_without_the_id_front():
+def test_saved_pair_is_bound_to_every_compared_value_and_keeps_no_trace_of_the_id_front():
+    """앞자리는 지문으로도 저장하지 않는다. 바뀐 앞자리는 제출 단계가 신고 파일을 다시 읽어 막는다(아래 시험)."""
     row, page = listed(), Page()
     state: dict = {}
     page.marker = "m"
-    state["active"] = {"sha256": "s", "row": checkpoint.key(row, "m"), "marker": "m"}
+    state["active"] = {"sha256": "s", "row": checkpoint.key(row), "marker": "m"}
     checkpoint.assert_current(state, "s", row, page)
-    assert "900101" not in json.dumps(state)
-    for change in ({"filing_type": "수정신고"}, {"period": "2025년12월"}, {"form": "x"}, {"kind": "확정"}, {"id_front": "700101"},
+    assert not [name for name in state["active"]["row"] if "front" in name]
+    for change in ({"filing_type": "수정신고"}, {"period": "2025년12월"}, {"form": "x"}, {"kind": "확정"},
                    {"name": "가상을"}, {"tax_base": 1}):
         with pytest.raises(RuntimeError):
             checkpoint.assert_current(state, "s", replace(row, **change), page)
+
+
+@pytest.mark.parametrize("change, why", [({"id_front": "700101"}, "앞자리"), ({"name": "가상타인"}, "검증 기록"),
+                                         ({"status": "제출"}, "미제출 신고가 아닙니다")])
+def test_list_that_became_another_single_filing_stops_and_leaves_the_screen(tmp_path, monkeypatch, change, why):
+    """검증 뒤 목록이 다른 1건으로 바뀌었다. 멈추고, 그 목록을 화면에 남겨 두지 않는다."""
+    row = transfer_row()
+    filing, page = waiting(tmp_path, monkeypatch, row)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [replace(row, **change)])
+    with pytest.raises(RuntimeError, match=why):
+        conversion.wait_for_user_submit(filing, tmp_path, timeout=60, poll=0)
+    assert page.moved == [conversion.MAIN_URL] and not checkpoint.read().get("history")
 
 
 @pytest.mark.parametrize("rows, listed_count", [(2, 2), (1, 3)])

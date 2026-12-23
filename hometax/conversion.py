@@ -91,7 +91,7 @@ class Pending:
     kind: str = ""  # 신고구분(예: 예정(중간예납))
     filing_type: str = ""  # 신고유형(예: 정기신고·수정신고·기한후신고)
     listed: int = 1  # 제출 목록의 전체 건수(「총 N건」). 다음 쪽에 있거나 읽지 못한 줄도 센다. 건수를 못 읽으면 0
-    # 목록에 보이는 주민등록번호 앞 6자리. 파일과 견주기만 하고 출력하지 않는다(_public). 저장할 때는 지문만 남긴다(checkpoint.key)
+    # 목록에 보이는 주민등록번호 앞 6자리. 파일과 견주기만 하고 출력·저장하지 않는다(_public, checkpoint.key)
     id_front: str = field(default="", repr=False)
 
 
@@ -310,16 +310,23 @@ class _Requests:
     응답에 이번 검증을 가리키는 번호가 있는지는 저장소의 화면 기록·코드에 없어 쓰지 않는다(2026-12-24)."""
 
     def __init__(self, page):
-        self.page, self.open = page, set()
+        self.page, self.open, self.sent = page, set(), 0
         self.answered = False  # 마지막 mark() 뒤에 보낸 요청의 답이 왔는지
         page.on("request", self._sent)
         page.on("requestfinished", self._finished)
         page.on("requestfailed", self.open.discard)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error) -> None:
+        self.stop()
+
     def _sent(self, request) -> None:
         host = urlsplit(request.url).hostname or ""
         if request.resource_type in ("xhr", "fetch") and (host == HOMETAX_HOST or host.endswith("." + HOMETAX_HOST)):
             self.open.add(request)
+            self.sent += 1
 
     def _finished(self, request) -> None:
         if request in self.open:
@@ -333,10 +340,23 @@ class _Requests:
     def idle(self) -> bool:
         return not self.open
 
+    def note(self) -> str:
+        """실행 기록에 남길 요청 상태. 주소는 경로와 홈택스 화면 동작 번호(actionId)만 적는다(다른 인수에는 개인정보가 있을 수 있다)."""
+        names = []
+        for request in list(self.open)[:5]:
+            action = re.search(r"[?&]actionId=(\w{1,40})", request.url)
+            names.append(urlsplit(request.url).path[-60:] + (f" {action[1]}" if action else ""))
+        return f"보낸 요청 {self.sent}건, 안 끝난 요청 {len(self.open)}건" + (f"({', '.join(sorted(names))})" if names else "")
+
     def stop(self) -> None:
         self.page.remove_listener("request", self._sent)
         self.page.remove_listener("requestfinished", self._finished)
         self.page.remove_listener("requestfailed", self.open.discard)
+
+
+def _fix_hint() -> str:
+    return ("같은 까닭으로 다시 멈추면 홈택스 화면이 프로그램의 예상과 다른 것이라 프로그램을 고쳐야 할 수 있습니다. "
+            f"멈춘 까닭은 실행 기록의 「검증 확인」 줄에 있습니다({runlog.folder()}).")
 
 
 def _wait_quiet(page, requests: _Requests) -> None:
@@ -344,10 +364,12 @@ def _wait_quiet(page, requests: _Requests) -> None:
 
     이 뒤에 누르면, 누른 다음 그려지는 것에 늦게 온 앞 결과가 섞이지 않는다."""
     seen: list = []
+    held: list = []  # 살필 때마다 안 끝난 요청이 있었는지
 
     def quiet() -> bool:
         body = page.locator("body").inner_text()
-        if not requests.idle():
+        held.append(not requests.idle())
+        if held[-1]:
             seen.clear()
             return False
         seen.append((_completed(body), _result(body)))
@@ -356,8 +378,11 @@ def _wait_quiet(page, requests: _Requests) -> None:
     try:
         _wait_until(quiet, QUIET_WAIT, "앞 검증 결과", step=0.3)
     except TimeoutError:
-        raise RuntimeError("홈택스 화면이 앞 검증 결과를 다 불러왔는지 확인하지 못해 「파일검증하기」를 누르지 않고 멈췄습니다. "
-                           "잠시 뒤 다시 진행하세요.") from None
+        why = "요청이 안 끝남" if any(held[-QUIET_POLLS:]) else "결과 칸이 계속 바뀜"
+        print(f"검증 확인: 누르기 전에 멈춤 · 까닭: {why} · 살핀 {len(held)}번 가운데 {sum(held)}번 요청이 남아 있었음 · "
+              f"{requests.note()}", flush=True)
+        raise RuntimeError(f"홈택스 화면이 앞 검증 결과를 다 불러왔는지 확인하지 못해({why}) 「파일검증하기」를 누르지 않고 멈췄습니다. "
+                           + _fix_hint()) from None
 
 
 STABLE_POLLS = 5  # 같은 결과가 이만큼 이어 보여야 다 그려진 것으로 본다
@@ -377,6 +402,7 @@ class _Validation:
         self.name, self.lines, self.requests = filing, lines, requests
         self.old = _result(before)
         self.started = self.ran = False
+        self.busy_seen = self.cleared = False  # 누른 뒤 진행 표시를 봤는지, 완료 글이 없는 화면을 봤는지(기록용)
         self.last: Result | None = None
         self.same = 0
         self.why = "검증 결과가 나오지 않았습니다"
@@ -395,6 +421,8 @@ class _Validation:
         noticed = _confirm_notice(page, BUSY_NOTICE)
         busy = _in_progress(page)
         body = page.locator("body").inner_text()
+        self.busy_seen = self.busy_seen or busy
+        self.cleared = self.cleared or not _completed(body)
         if noticed or busy:
             self.started, self.same, self.waiting_since = True, 0, None
             self.ran = self.ran or (busy and not _completed(body))
@@ -410,7 +438,7 @@ class _Validation:
         elif result.lines != self.lines:
             self.why = f"화면의 결과는 {result.lines}줄인데 올린 파일은 {self.lines}줄입니다"
         elif not self._fresh(result):
-            self.why = "검증이 도는 것을 보지 못해 앞 결과와 구별되지 않습니다"
+            self.why = f"앞 결과와 구별되지 않습니다: {', '.join(self._missing())}"
         elif not self.requests.idle():
             self.why, self.same = "홈택스의 답이 다 오지 않았습니다", 0
         else:
@@ -423,9 +451,22 @@ class _Validation:
             raise self.unconfirmed()
         return None
 
+    def _missing(self) -> list[str]:
+        """새 결과라고 볼 근거 가운데 보지 못한 것."""
+        return [text for text, lacking in (("진행 표시를 못 봄", not self.busy_seen), ("앞의 완료 글이 안 사라짐", not self.cleared),
+                                           ("요청이 안 끝남", not self.requests.idle())) if lacking] or ["결과 숫자가 앞 결과와 같음"]
+
+    def note(self) -> str:
+        """첫 실제 검증에서 무엇이 보였는지 알 수 있게, 확인됐을 때도 멈췄을 때도 실행 기록에 남기는 한 줄."""
+        def yes(value) -> str:
+            return "예" if value else "아니요"
+        return (f"검증 확인: 진행 표시 봄 {yes(self.busy_seen)} · 완료 글 없는 화면 봄 {yes(self.cleared)} · "
+                f"누르기 전 결과 있음 {yes(self.old is not None)} · 누른 뒤 답 옴 {yes(self.requests.answered)} · {self.requests.note()}")
+
     def unconfirmed(self) -> RuntimeError:
+        print(f"검증 확인: 결과를 확인하지 못해 멈춤 · 까닭: {self.why}", flush=True)
         return RuntimeError(f"방금 올린 파일의 검증 결과인지 확인하지 못해 멈췄습니다({self.why}). 제출 목록으로 가지 않았습니다. "
-                            "Chrome 화면을 새로 연 뒤 다시 진행하세요.")
+                            "Chrome 화면을 새로 연 뒤 다시 진행하세요. " + _fix_hint())
 
 
 def _run_validation(page, filing: Path, lines: int, requests, finish_timeout: float = 600.0) -> Result:
@@ -442,21 +483,56 @@ def _run_validation(page, filing: Path, lines: int, requests, finish_timeout: fl
             found.append(result)
         return bool(found)
 
-    for _ in range(2):
-        if not watch.started:
-            requests.mark()
-        page.get_by_text("파일검증하기", exact=True).filter(visible=True).first.click()
-        try:
-            _wait_until(lambda: look() or watch.started, 20, "파일검증 시작", step=0.2)
-            break
-        except TimeoutError:
-            pass  # 두 번째에도 시작 표시를 못 봤으면 더 누르지 않고 결과만 기다린다
-    if not found:
-        try:
-            _wait_until(look, finish_timeout, "파일검증 완료", step=0.3)
-        except TimeoutError:
-            raise watch.unconfirmed() from None
+    try:
+        for _ in range(2):
+            if not watch.started:
+                requests.mark()
+            page.get_by_text("파일검증하기", exact=True).filter(visible=True).first.click()
+            try:
+                _wait_until(lambda: look() or watch.started, 20, "파일검증 시작", step=0.2)
+                break
+            except TimeoutError:
+                pass  # 두 번째에도 시작 표시를 못 봤으면 더 누르지 않고 결과만 기다린다
+        if not found:
+            try:
+                _wait_until(look, finish_timeout, "파일검증 완료", step=0.3)
+            except TimeoutError:
+                raise watch.unconfirmed() from None
+    finally:
+        print(watch.note(), flush=True)
     return found[0]
+
+
+_LIST_FIELDS = ("사업자", "과세년월", "신고구분", "신고서종류", "신고유형", "접수여부", "과세표준", "실제납부할세액(본세)")
+
+
+def _unread_fields(page) -> str:
+    """제출 목록에서 읽지 못한 칸의 이름(값은 싣지 않는다). 모두 읽었거나 볼 수 없으면 빈 문자열."""
+    try:
+        text = page.locator("body").inner_text()
+    except Exception:
+        return ""
+    blocks = [b for b in text.split("상호(성명)")[1:] if not re.match(r"\s*사업자", b)]  # 칸 이름만 이어진 머리글은 뺀다
+    if not blocks:
+        return "상호(성명)"
+    missing: list[str] = []
+    for block in blocks:
+        if _ROW.match(block):
+            continue
+        name = re.match(r"\s+([^\n]+)", block)
+        lacking = [] if name and not name[1].startswith(_LIST_FIELDS) else ["상호(성명)"]
+        for label in _LIST_FIELDS:
+            value = re.search(re.escape(label) + (r"[^\n]*" if label == "사업자" else "") + r"\s+([^\n]+)", block)
+            amount = label in ("과세표준", "실제납부할세액(본세)")
+            if value is None or value[1].startswith(_LIST_FIELDS) or amount and not re.match(r"-?[\d,]+", value[1]):
+                lacking.append(label)
+        missing += lacking or ["칸의 순서가 예상과 다름"]
+    return ", ".join(dict.fromkeys(missing))
+
+
+# 제출 목록 한 줄(「상호(성명)」 뒤)
+_ROW = re.compile(r"\s+([^\n]+)\s+사업자(.*?)과세년월\s+([^\n]+)\s+신고구분\s+([^\n]+)\s+신고서종류\s+([^\n]+)\s+"
+                  r"신고유형\s+([^\n]+)\s+접수여부\s+([^\n]+)\s+과세표준\s+(-?[\d,]+)\s+실제납부할세액\(본세\)\s+(-?[\d,]+)", re.S)
 
 
 def _pending_rows(page) -> list[Pending]:
@@ -467,11 +543,9 @@ def _pending_rows(page) -> list[Pending]:
     # 없어 아래 패턴에 맞지 않으므로 자르지 않는다.
     # 줄마다 따로 읽는다. 본문 전체에 맞추면 한 칸을 못 읽은 줄의 성명에 다음 줄의 금액이 붙는다(2026-12-24).
     rows, unread = [], 0
-    pattern = re.compile(r"\s+([^\n]+)\s+사업자(.*?)과세년월\s+([^\n]+)\s+신고구분\s+([^\n]+)\s+신고서종류\s+([^\n]+)\s+"
-                         r"신고유형\s+([^\n]+)\s+접수여부\s+([^\n]+)\s+과세표준\s+(-?[\d,]+)\s+실제납부할세액\(본세\)\s+(-?[\d,]+)", re.S)
     blocks = text.split("상호(성명)")[1:]
     for block in blocks:
-        m = pattern.match(block)
+        m = _ROW.match(block)
         if m:
             front = re.search(r"(?<!\d)(\d{6})\s*-", m[2])
             rows.append(Pending(m[1], m[3], m[5].strip(), m[7], int(m[8].replace(",", "")), int(m[9].replace(",", "")),
@@ -576,7 +650,12 @@ def _open_pending(page, attempts: int = 10, timeout: float = 30.0) -> None:
                 return True
             return bool(_pending_rows(page))  # 다 그려졌는지는 _settled_rows가 본다
 
-        _wait_until(ready, timeout, "제출 목록")
+        try:
+            _wait_until(ready, timeout, "제출 목록")
+        except TimeoutError:
+            raise RuntimeError(f"제출 목록을 한 줄도 읽지 못해 멈췄습니다(읽지 못한 칸: {_unread_fields(page) or '확인 못 함'}). "
+                               "목록이 비어 있거나 홈택스 화면의 짜임이 예상과 다릅니다. 자동 제출하지 않습니다."
+                               + _leave_list(page)) from None
         if not busy:
             return
         time.sleep(3)
@@ -620,6 +699,7 @@ def validate(tax: str, filing: Path) -> list[Pending]:
             time.sleep(0.3)
         print("STEP 미제출 목록 확인", flush=True)  # 「STEP 제출」과 겹치지 않게(화면이 그 문구로 제출 여부를 본다)
         _open_pending(page)
+        _watch_confirm(page)
         row = _our_row(page, tax, filing)
         if original != checkpoint.digest(filing):
             raise RuntimeError("검증 도중 원본 신고 파일이 바뀌었습니다. 다시 검증하세요.")
@@ -643,7 +723,7 @@ def _our_row(page, tax: str, filing: Path) -> Pending:
     rows = _settled_rows(page, matching)
     found = matching(rows)
     if not _complete(rows):
-        stop = _incomplete_text(rows)
+        stop = _incomplete_text(page, rows)
     elif len(found) == 1:
         return found[0]
     elif found:
@@ -658,9 +738,10 @@ def _our_row(page, tax: str, filing: Path) -> Pending:
     raise RuntimeError(stop + _leave_list(page))
 
 
-def _incomplete_text(rows: list[Pending]) -> str:
+def _incomplete_text(page, rows: list[Pending]) -> str:
+    fields = _unread_fields(page)
     total = f"전체 {rows[0].listed}건" if rows and rows[0].listed else "전체 건수를 못 읽음"
-    return (f"제출 목록을 끝까지 읽지 못했습니다({total}, 읽은 줄 {len(rows)}건). 다른 신고가 함께 있을 수 있어 멈췄습니다. "
+    return (f"제출 목록을 끝까지 읽지 못했습니다({total}, 읽은 줄 {len(rows)}건{', 읽지 못한 칸: ' + fields if fields else ''}). 다른 신고가 함께 있을 수 있어 멈췄습니다. "
             "자동 제출하지 않습니다.")
 
 
@@ -689,13 +770,16 @@ def _bound_row(page, state: dict, sha256: str, filing: Path) -> tuple[Pending, l
     다른 신고가 함께 있으면 멈춘다. 「전자파일 제출하기」가 고른 건만 제출하는지 실제 화면에서 확인하지 못했다."""
     rows = _settled_rows(page)
     if not _complete(rows):
-        raise RuntimeError(_incomplete_text(rows) + _leave_list(page))
+        raise RuntimeError(_incomplete_text(page, rows) + _leave_list(page))
     if len(rows) > 1:
         raise RuntimeError(f"제출 목록에 다른 신고가 함께 있어 멈췄습니다(모두 {len(rows)}건). 제출 단추가 다른 신고까지 "
                            "제출할 수 있습니다. 홈택스에서 다른 신고를 먼저 정리한 뒤 다시 진행하세요." + _leave_list(page))
     if not _unsubmitted(rows[0]):
-        raise RuntimeError("제출 목록이 한 건의 미제출 신고가 아닙니다. 다시 검증하세요.")
-    checkpoint.assert_current(state, sha256, rows[0], page)
+        raise RuntimeError("제출 목록이 한 건의 미제출 신고가 아닙니다. 다시 검증하세요." + _leave_list(page))
+    try:
+        checkpoint.assert_current(state, sha256, rows[0], page)
+    except RuntimeError as exc:  # 검증 뒤 다른 신고의 목록으로 바뀌었을 수 있다
+        raise RuntimeError(str(exc) + _leave_list(page)) from None
     lines, stop = compare_with_file(_file_tax(filing), filing, rows[0])
     if stop:
         print(COMPARE_STEP, flush=True)
@@ -971,11 +1055,12 @@ def wait_for_user_submit(filing: Path, out_dir: Path, timeout: float = USER_SUBM
 
     기다리는 동안은 이력을 submitting으로 둔다(사용자가 눌렀을 수 있으므로 자동 재제출하지 않는다). 시간이 다 됐는데
     제출 목록에 이번 신고가 그대로 「미제출」이면 누르지 않은 것이므로 이력을 되돌리고 멈춘다. 기다리는 동안에도 목록을 계속
-    읽어, 우리 신고 한 건이 아니게 되면 화면을 옮기고 멈춘다(사용자가 확인 창·서명창을 누르는 중이면 알리기만 한다)."""
-    with checkpoint.locked(), hometax_page() as page:
+    읽어, 우리 신고 한 건이 아니게 되면 화면을 옮기고 멈춘다(사용자가 확인 창·서명창을 누르는 중이거나 누른 뒤면 알리기만 한다)."""
+    with checkpoint.locked(), hometax_page() as page, _Requests(page) as requests:
         sha256 = checkpoint.digest(filing)
         state = checkpoint.read()
         checkpoint.assert_not_submitted(state, sha256)
+        _watch_confirm(page)
         row, lines = _bound_row(page, state, sha256, filing)  # 이력을 submitting으로 남기기 전에 멈춘다
         checkpoint.mark_submitting(state, sha256)
         print(COMPARE_STEP, flush=True)
@@ -991,7 +1076,7 @@ def wait_for_user_submit(filing: Path, out_dir: Path, timeout: float = USER_SUBM
                 print("STEP 접수 확인(사용자 제출)", flush=True)
                 return _after_accepted(page, filing, state, sha256, row, out_dir)
             if checkpoint.cancel_requested():
-                if _give_back_if_untouched(page, state, sha256, row):
+                if _give_back_if_untouched(page, state, sha256, row, requests):
                     raise RuntimeError("취소했습니다. 제출 단추를 누르기 전이라 제출하지 않았습니다. 다시 진행할 수 있습니다.")
                 raise checkpoint.NeedsCheck("취소했습니다. " + checkpoint.NEEDS_CHECK_TEXT)
             changed = changed + 1 if _list_changed(page, row) else 0
@@ -999,13 +1084,13 @@ def wait_for_user_submit(filing: Path, out_dir: Path, timeout: float = USER_SUBM
                 print(COMPARE_STEP, flush=True)
                 print(f"{COMPARE_PREFIX}제출 목록: 기다리는 동안 우리 신고 한 건이 아니게 바뀜 → "
                       + _verdict_text(DIFFERENT, ""), flush=True)
-            if changed >= 2 and not _submitting_now(page) and not _visible(page, "접수 되었습니다"):
+            if changed >= 2 and not _submitting_now(page, requests) and not _visible(page, "접수 되었습니다"):
                 text = "기다리는 동안 제출 목록이 바뀌어 멈췄습니다. 다른 신고가 함께 제출될 수 있습니다. "
-                if _give_back_if_untouched(page, state, sha256, row):
+                if _give_back_if_untouched(page, state, sha256, row, requests):
                     raise RuntimeError(text + "제출 단추를 누르기 전이라 제출하지 않았습니다. 다시 진행하세요.")
                 raise checkpoint.NeedsCheck(text + checkpoint.NEEDS_CHECK_TEXT + _leave_list(page))
             time.sleep(poll)
-        if _give_back_if_untouched(page, state, sha256, row):
+        if _give_back_if_untouched(page, state, sha256, row, requests):
             raise TimeoutError(f"{int(timeout // 60)}분 동안 제출 단추를 누르지 않아 제출하지 않았습니다. 다시 진행할 수 있습니다.")
         raise checkpoint.NeedsCheck(f"{int(timeout // 60)}분 동안 접수 완료 화면을 보지 못했습니다. "
                                     + checkpoint.NEEDS_CHECK_TEXT + " 접수됐으면 "
@@ -1018,27 +1103,56 @@ def _list_changed(page, row: Pending) -> bool:
     return bool(rows) and not (_complete(rows) and len(rows) == 1 and _same_filing(rows[0], row))
 
 
-def _submitting_now(page) -> bool:
-    """사용자가 확인 창이나 인증서 서명창을 누르는 중일 수 있는지."""
-    return bool(popups.visible_messages(page)) or login_module._cert_password(page) is not None
+# 사용자가 화면 안 알림의 「확인」을 누른 것을 페이지에 적어 둔다(누르지는 않는다). 알림이 닫힌 뒤 요청이 가는 동안에도 목록은 그대로
+# 「미제출」이라, 이 흔적이 없으면 제출하지 않은 것으로 잘못 본다(2026-12-24 검토). hold는 화면을 옮기기 직전에 클릭을 막는다.
+_WATCH_JS = """() => {
+  if (window.yangdoseoksaWatch) return;
+  const watch = window.yangdoseoksaWatch = {confirmed: false, hold: false};
+  window.addEventListener('click', event => {
+    if (watch.hold) { event.stopImmediatePropagation(); event.preventDefault(); return; }
+    if (event.target.closest && event.target.closest("[id$='_wframe_btn_confirm']")) watch.confirmed = true;
+  }, true);
+}"""
+_HOLD_JS = """() => {
+  const watch = window.yangdoseoksaWatch;
+  if (!watch) return 'unknown';
+  if (watch.confirmed) return 'confirmed';
+  watch.hold = true;
+  return 'held';
+}"""
+_CONFIRMED_JS = "() => window.yangdoseoksaWatch && window.yangdoseoksaWatch.confirmed ? 'confirmed' : ''"
+_FREE_JS = "() => { if (window.yangdoseoksaWatch) window.yangdoseoksaWatch.hold = false; }"
 
 
-def _give_back_if_untouched(page, state: dict, sha256: str, row: Pending) -> bool:
+def _watch_confirm(page) -> None:
+    page.evaluate(_WATCH_JS)
+
+
+def _submitting_now(page, requests: _Requests) -> bool:
+    """사용자가 확인 창이나 인증서 서명창을 누르는 중이거나, 확인을 눌러 제출이 가는 중일 수 있는지."""
+    return (bool(popups.visible_messages(page)) or login_module._cert_password(page) is not None
+            or page.evaluate(_CONFIRMED_JS) == "confirmed" or not requests.idle())
+
+
+def _give_back_if_untouched(page, state: dict, sha256: str, row: Pending, requests: _Requests) -> bool:
     """사용자가 제출하지 않은 것이 확실할 때만 이력을 되돌리고 True. 모르면 미제출로 적지 않는다(이력은 submitting).
 
     되돌리는 조건(2026-12-11 검토): 화면 안 알림(확인 창)과 인증서 서명창이 없고, 끝까지 읽은 제출 목록에 이번 신고(row)가
-    「미제출」로 하나 있으며, 「접수 되었습니다」가 없다. 그다음 화면을 제출 단추가 없는 홈택스 첫 화면으로 옮기고, 옮겨져 제출 단추가
+    「미제출」로 하나 있으며, 「접수 되었습니다」가 없고, 확인 창의 「확인」을 누른 흔적과 답을 기다리는 요청이 없다. 그다음 화면을 제출 단추가 없는 홈택스 첫 화면으로 옮기고, 옮겨져 제출 단추가
     보이지 않는 것을 확인한 뒤에만 지운다. 되돌린 직후 남은 화면에서 사용자가 제출해 기록과 어긋나는 일을 막는다."""
     try:
-        if _submitting_now(page):
+        if _submitting_now(page, requests):
             return False
         rows = _settled_rows(page)
         ours = [r for r in rows if _same_filing(r, row)]
         if not _complete(rows) or len(ours) != 1 or not _unsubmitted(ours[0]) or _visible(page, "접수 되었습니다"):
             return False
-        if _submitting_now(page):  # 목록을 읽는 사이에 눌렀을 수 있다
-            return False
-        page.goto(MAIN_URL)
+        try:  # 목록을 읽는 사이에 눌렀을 수 있다. 여기부터 옮길 때까지는 클릭을 막고 다시 본다
+            if page.evaluate(_HOLD_JS) in ("confirmed", "unknown") or _submitting_now(page, requests):
+                return False
+            page.goto(MAIN_URL)
+        finally:
+            page.evaluate(_FREE_JS)  # 옮기지 못했으면 사용자가 다시 누를 수 있게 둔다
         if _visible(page, "전자파일 제출하기") or _visible(page, "접수 되었습니다"):
             return False
     except Exception:

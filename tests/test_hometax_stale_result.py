@@ -92,7 +92,7 @@ def test_a_normal_filing_reaches_its_own_row(run, tax):
     [row] = run(tax)
     assert (row.name, row.tax_base, row.listed) == ("가상갑", 10_000_000, 1)
     assert run.page.evaluate("window.uploaded") == run.filing.name  # 국세청 규격 이름 그대로
-    assert saved_pair()["sha256"] == checkpoint.digest(run.filing) and "id_front" not in saved_pair()["row"]
+    assert saved_pair()["sha256"] == checkpoint.digest(run.filing) and "id_front" not in str(saved_pair())
 
 
 @pytest.mark.parametrize("tax, file, row", [
@@ -157,7 +157,7 @@ def test_old_result_drawn_again_after_the_click_is_not_ours(run):
     ({"old": {"name": "20261224G101000.01", "lines": 5}, "never": True, "progress": False, "renameEarly": True},
      "앞 결과와 구별되지 않습니다"),
     ({"mine": {"lines": 6}}, "6줄인데 올린 파일은 5줄"),
-    ({"old": {"name": "20261224G101000.01", "lines": 5}, "stuck": True}, "누르지 않고 멈췄습니다"),
+    ({"old": {"name": "20261224G101000.01", "lines": 5}, "stuck": True}, "요청이 안 끝남.*누르지 않고 멈췄습니다.*고쳐야"),
 ])
 def test_result_that_cannot_be_confirmed_stops(run, config, why):
     checkpoint.write({"active": {"sha256": "old"}, "history": {"old": {"status": "submitted"}}})
@@ -269,6 +269,72 @@ def test_cancel_gives_the_file_back_only_when_our_row_is_unsubmitted(run, monkey
         wait(run, monkeypatch, rows, total, cancel=True)
     assert isinstance(caught.value, checkpoint.NeedsCheck) is not released
     assert (checkpoint.digest(run.filing) not in history()) is released
+
+
+def submitted_by_user(run, monkeypatch, script, **options):
+    """기다리는 동안 사용자가 한 일(script)을 흉내 낸 뒤 취소한다."""
+    run()
+    looks = []
+
+    def requested():
+        looks.append(1)
+        if len(looks) == 2:
+            run.page.evaluate(script)
+        return len(looks) >= 2
+
+    monkeypatch.setattr(checkpoint, "cancel_requested", requested)
+    return conversion.wait_for_user_submit(run.filing, run.folder, timeout=5, poll=0.25)
+
+
+@pytest.mark.parametrize("script", [
+    # 확인을 눌러 알림은 닫혔고 요청이 가는 중이다. 목록은 아직 그대로 「미제출」이다
+    "() => { popup(() => answer(4000, () => 0)); document.getElementById('p1_wframe_btn_confirm').click(); }",
+    "() => { popup(); document.getElementById('p1_wframe_btn_confirm').click(); }",  # 누른 흔적만 있다
+    "() => { answer(4000, () => 0); }",                                             # 가고 있는 요청만 있다
+    "() => popup()",                                                                # 확인 창이 떠 있다
+])
+def test_cancel_while_a_submission_may_be_under_way_needs_a_check(run, monkeypatch, script):
+    with pytest.raises(checkpoint.NeedsCheck, match="취소했습니다"):
+        submitted_by_user(run, monkeypatch, script)
+    assert history()[checkpoint.digest(run.filing)]["status"] == "submitting"
+    assert run.page.get_by_text("상호(성명)").count() == 1  # 가고 있는 제출을 끊지 않게 화면을 옮기지 않는다
+    run.page.evaluate("() => { window.freed = false; window.addEventListener('click', () => window.freed = true); "
+                      "document.getElementById('list').click(); }")
+    assert run.page.evaluate("window.freed")  # 클릭을 막아 둔 채 끝내지 않는다
+
+
+def test_list_change_after_the_user_confirmed_does_not_move_the_screen(run, monkeypatch, capsys):
+    """확인을 누른 뒤 목록이 바뀌는 것은 제출이 넘어가는 중일 수 있다. 화면을 옮겨 끊지 않는다."""
+    run()
+    run.page.evaluate("() => { popup(); document.getElementById('p1_wframe_btn_confirm').click(); }")
+    with pytest.raises(checkpoint.NeedsCheck, match="접수 완료 화면을 보지 못했습니다"):
+        wait(run, monkeypatch, [mine(), OTHER])
+    assert "대조 제출 목록" in capsys.readouterr().out and run.page.url != "about:blank"
+
+
+@pytest.mark.parametrize("row, field", [({"base": "?"}, "과세표준"), ({"type": " "}, "신고유형"), ({"name": " "}, "상호")])
+def test_list_with_no_readable_row_names_the_field_without_values(run, monkeypatch, row, field):
+    monkeypatch.setattr(conversion._open_pending, "__defaults__", (10, 0.6))
+    with pytest.raises(RuntimeError, match="한 줄도 읽지 못해") as caught:
+        run(rows=[mine(**row)])
+    text = str(caught.value)
+    assert f"읽지 못한 칸: {field}" in text and "가상갑" not in text and "900101" not in text
+    assert run.page.url == "about:blank" and saved_pair() is None
+
+
+def test_what_was_seen_is_left_in_the_run_record(run, capsys):
+    """첫 실제 검증에서 원인을 바로 알 수 있게, 통과해도 멈춰도 까닭을 나눠 남긴다."""
+    old = {"name": "20261224G101000.01", "lines": 5}
+    run(old=old)
+    assert "진행 표시 봄 예 · 완료 글 없는 화면 봄 예" in capsys.readouterr().out
+    with pytest.raises(RuntimeError):
+        run(old=old, never=True, progress=False)
+    out = capsys.readouterr().out
+    assert "까닭: 앞 결과와 구별되지 않습니다: 진행 표시를 못 봄, 앞의 완료 글이 안 사라짐" in out
+    with pytest.raises(RuntimeError):
+        run(old=old, stuck=True)
+    out = capsys.readouterr().out
+    assert "까닭: 요청이 안 끝남" in out and "안 끝난 요청 1건(/answer)" in out
 
 
 def test_undisturbed_wait_runs_to_its_end(run, monkeypatch, capsys):

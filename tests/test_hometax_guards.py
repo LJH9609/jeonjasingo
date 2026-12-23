@@ -125,6 +125,11 @@ class BoundPage:
     def inner_text(self):
         return "접수 되었습니다. 123-2026-1-1234567890"
 
+    def on(self, event, handler):
+        pass
+
+    remove_listener = on
+
 
 def bind(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))

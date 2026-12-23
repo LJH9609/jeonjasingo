@@ -269,7 +269,7 @@ def test_wait_until_stops_as_soon_as_the_condition_holds():
 
 UPLOAD = Path("20261224G101500.01")
 # 누른 뒤 보낸 요청의 답이 왔고 더 기다리는 것이 없다
-REQUESTS = types.SimpleNamespace(idle=lambda: True, answered=True, mark=lambda: None)
+REQUESTS = types.SimpleNamespace(idle=lambda: True, answered=True, mark=lambda: None, note=lambda: "")
 
 
 def watch(before: str) -> conversion._Validation:
