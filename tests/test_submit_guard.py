@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import submit_guard
+from fake_hometax import filing as made_filing
 from submit_guard import __main__ as guard_cli
 from submit_guard import certificate
 from hometax import checkpoint, conversion, login, popups
@@ -123,8 +124,7 @@ class SubmitPage:
 
 def _bound(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    filing = tmp_path / "synthetic.01"
-    filing.write_bytes(b"01G101500")
+    filing = made_filing(tmp_path, "증여세", "가상인", 100, file_name="synthetic.01")
     page = SubmitPage()
     row = conversion.Pending("가상인", "2026-10", "증여세", "미제출", 100, 10)
     checkpoint.remember({}, checkpoint.digest(filing), row, page)

@@ -104,7 +104,14 @@ def release(sha256: str) -> str:
     return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
 
 
+def forget(state: dict) -> None:
+    """앞 실행이 남긴 파일·제출 목록 짝을 지운다. 제출 이력(history)은 건드리지 않는다."""
+    if state.pop("active", None) is not None:
+        write(state)
+
+
 def remember(state: dict, sha256: str, row, page) -> None:
+    """확인이 끝난 짝만 적는다. 화면의 줄이 올린 파일과 맞는 것을 본 뒤(conversion._our_row)에만 부른다."""
     marker = uuid.uuid4().hex
     page.evaluate("value => { document.documentElement.dataset.yangdoseoksaHometax = value; }", marker)
     state["active"] = {"sha256": sha256, "row": key(row), "marker": marker}

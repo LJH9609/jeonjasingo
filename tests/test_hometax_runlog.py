@@ -126,3 +126,13 @@ def test_pending_rows_read_wide_and_narrow_layouts():
         [row] = conversion._pending_rows(Body(text))
         assert (row.name, row.period, row.form, row.status, row.tax_base, row.payable) == (
             "가상고객", "2026년1월", "양도소득세 예정신고서", "미제출(2종)", 1_000_000, 50_000)
+        assert row.listed == 1 and row.id_front == "000000"
+        assert "id_front" not in conversion._public(row) and "id_front" not in repr(row)
+
+
+def test_a_row_that_cannot_be_read_does_not_borrow_the_next_rows_amounts():
+    broken = ROW.replace("1,000,000", "확인중").replace("가상고객", "가상타인").replace("총1건", "")
+    [row] = conversion._pending_rows(Body(HEADER + broken + ROW))
+    assert row.name == "가상고객" and row.listed == 2
+    [row] = conversion._pending_rows(Body(ROW.replace("총1건", "총12건").replace("1,000,000", "-1,000")))
+    assert row.listed == 12 and row.tax_base == -1000
