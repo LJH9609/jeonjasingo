@@ -9,7 +9,7 @@ from PySide6.QtCore import QProcess, QProcessEnvironment
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox, QPushButton
 
 from hometax import credentials as hometax_credentials
-from wetax.conversion import configuration, work_dir
+from wetax.conversion import configuration, cut_off, work_dir
 from wetax.ego import command
 
 from . import stopping, vault_ui
@@ -154,13 +154,18 @@ class WetaxDialog(HometaxDialog):
         self.set_busy(False)
         stopping.clear_compare_alert(self)
         self.refresh_vault_status()
+        why = cut_off(self.config, self.output) if self.config else ""
+        if why:
+            self.output += f"\nERROR {why}\n"
         try:
             result, error = parse_result(self.output)
         except (ValueError, TypeError):
             result, error = None, "실행 결과를 읽지 못했습니다. 위택스 화면을 확인하세요."
         if code or error or result is None:
             self.log.appendPlainText(f"✖ 위택스 {self.step} 중단: {error or 'Ego Lite 연결·조작권을 확인하세요.'}")
-            if "STEP 제출" in self.output:
+            if stopping.needs_check(self.output):  # 「제출 대기」 안내 전에 사용자가 냈을 때도 여기로 온다
+                self.summary.setText("제출됐을 수 있는 상태로 멈췄습니다. 위택스에서 접수 여부를 확인하세요. 자동 재제출하지 않습니다.")
+            elif "STEP 제출" in self.output:
                 self.summary.setText("제출을 시작한 뒤 멈췄습니다. 위택스에서 접수 여부를 확인하세요. 자동 재제출하지 않습니다.")
             # 제출 단계에서 멈춘 파일·남은 잠금은 사용자가 위택스에서 확인했다고 고를 때만 푼다(다음 실행 때 막힌 경우)
             if stopping.needs_check(self.output) and not self.cancelled and self.filing() is not None:

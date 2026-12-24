@@ -105,7 +105,7 @@ const withoutHash = url => String(url).split("#")[0];
 const PRESS_SIGNAL = "yangdoseoksaPressed";
 const WATCH_PRESS = (read, { selector, expected, key, signal }) => {
   const found = document.querySelectorAll(selector);
-  const now = () => JSON.stringify(read());
+  const now = () => JSON.stringify({ ...read(), elsewhere: "" });
   if (found.length !== 1 || now() !== expected || typeof window[signal] !== "function") return null;
   const button = found[0];
   const tell = window[signal];
@@ -126,6 +126,20 @@ const WATCH_PRESS = (read, { selector, expected, key, signal }) => {
   return button;
 };
 
+// 화면이 열릴 때부터 「제출」 단추가 눌리는 것을 지켜본다(누가 눌렀든). 누른 순간의 목록을 함께 알린다. 막지는 않는다.
+const WATCH_SUBMIT = (read, { selector, signal }) => {
+  const mark = Symbol.for(signal);
+  if (window[mark]) return;
+  window[mark] = true;
+  window.addEventListener("click", event => {
+    if (!event.composedPath().some(node => node.matches?.(selector))) return;
+    let shown = null;
+    try { shown = read(); } catch {}
+    window[signal]?.(`click ${JSON.stringify(shown)}`);
+  }, true);
+};
+const noSubmit = () => ({ clicks: [], asks: 0, accepted: 0, sent: false, result: false });
+
 export class ChromePage {
   constructor(page) {
     this.raw = page;
@@ -134,7 +148,9 @@ export class ChromePage {
     this._dialogHandler = null;
     this.submitApproved = false;  // 사용자가 확인 창에서 「예」를 누른 동안만 참(approveSubmit)
     this.dialogs = 0;  // 지금까지 뜬 창의 수
-    this.accepted = 0;  // 그 가운데 알림이 아닌 창에 「확인」을 누른 수(watchDialogs가 센다)
+    // 검증 화면을 연 때부터(watchSubmit) 본 제출의 낌새: 「제출」 단추가 눌림, 확인 창이 뜸, 「확인」을 받음, 제출 요청이 나감, 결과 화면
+    this.seen = noSubmit();
+    this.paths = null;
     this.said = [];  // 누름을 지키는 화면 스크립트(WATCH_PRESS)가 알린 것
     this.armed = null;
     this.waiting = new Set();  // 위택스 화면이 보내고 아직 답을 받지 못한 요청(xhr·fetch와 주 화면의 문서)
@@ -142,7 +158,11 @@ export class ChromePage {
     page.on("request", request => {
       const host = new URL(request.url()).hostname;
       const nav = isMainNavigation(request);
-      if (nav) this.nav = { request, arrived: false };
+      if (nav) {
+        this.nav = { request, arrived: false };
+        const path = new URL(request.url()).pathname;
+        if (this.paths && (path === this.paths.result || (request.method() !== "GET" && !this.paths.own.includes(path)))) this.seen.sent = true;
+      }
       if ((nav || ["xhr", "fetch"].includes(request.resourceType())) && /(^|\.)wetax\.go\.kr$/.test(host)) this.waiting.add(request);
     });
     page.on("response", response => {
@@ -155,8 +175,10 @@ export class ChromePage {
     page.on("requestfailed", request => this.waiting.delete(request));
     // 떠난 화면의 요청은 잊는다. 이 사건은 같은 문서 안의 주소 변경(replaceState·#)에도 오므로 새 문서일 때만 한다(2026-12-24).
     page.on("framenavigated", frame => {
+      if (!frame.parentFrame() && this.paths && URL.parse(frame.url())?.pathname === this.paths.result) this.seen.result = true;
       if (frame.parentFrame() || !this.nav?.arrived || withoutHash(frame.url()) !== withoutHash(this.nav.request.url())) return;
       this.nav = null;
+      this.dialog = null;  // 떠난 화면의 창은 남지 않는다
       this.waiting.clear();  // 새 문서가 보내는 요청은 이 뒤에 온다
     });
     page.on("dialog", dialog => {
@@ -166,7 +188,40 @@ export class ChromePage {
         return;
       }
       this.dialog = dialog;
+      if (["confirm", "prompt"].includes(dialog.type())) this.seen.asks++;
     });
+  }
+  // 이때부터 제출의 낌새를 본다. own은 프로그램이 스스로 오가는 화면의 경로, result는 결과 화면의 경로다.
+  async watchSubmit(selector, read, { own, result }) {
+    await this.listen();
+    const script = `(${WATCH_SUBMIT})(${read}, ${JSON.stringify({ selector, signal: PRESS_SIGNAL })})`;
+    await this.raw.addInitScript({ content: script });
+    await this.raw.evaluate(script);
+    this.seen = noSubmit();
+    this.paths = { own, result };
+  }
+  // 본 낌새. 하나라도 있으면 제출됐을 수 있다.
+  submitSigns() {
+    const { clicks, asks, accepted, sent, result } = this.seen;
+    return [clicks.length && "「제출」 단추가 눌림", asks && (accepted ? "확인 창에서 「확인」을 누름" : "확인 창이 뜸"),
+      sent && "제출 요청이 나감", result && "결과 화면으로 감"].filter(Boolean);
+  }
+  // 사용자가 실제로 냈다고 볼 때(확인을 누름, 요청이 나감, 결과 화면).
+  submitted() { return !!this.seen.accepted || this.seen.sent || this.seen.result; }
+  // 지금 보내는 중일 수 있어 화면을 옮기면 안 되는 때. 단추를 눌렀는데 확인 창이 아직 없으면 묻지 않고 보내는 화면일 수 있다.
+  submitting() { return !!this.dialog || this.submitted() || this.seen.clicks.length > this.seen.asks; }
+  // 사용자가 처음 누른 순간의 화면과 그때 답을 기다리던 요청의 수
+  firstPress() { return this.seen.clicks[0] ?? null; }
+  blocked() { return !!this.dialog; }  // 창이 떠 있으면 화면이 답하지 않는다
+  closed() { return !!this.raw.isClosed?.(); }
+  // 화면 스크립트가 보내는 알림을 받는다(확인 창이 뜨면 화면을 읽을 수 없어 바로 보내게 한다)
+  async listen() {
+    if (this.watching) return;
+    await this.raw.exposeBinding(PRESS_SIGNAL, (_source, said) => {
+      if (!said.startsWith("click ")) this.said.push(said);
+      else this.seen.clicks.push({ view: JSON.parse(said.slice(6)), waiting: this.waiting.size });
+    });
+    this.watching = true;
   }
   // 사용자가 창을 직접 닫은 것을 안다(Playwright는 알려 주지 않는다). 못 붙으면 뜬 창이 그대로 있는 것으로 남는다(더 멈추는 쪽).
   async watchDialogs() {
@@ -176,7 +231,7 @@ export class ChromePage {
       cdp.on("Page.javascriptDialogOpening", event => { type = event.type; });
       cdp.on("Page.javascriptDialogClosed", event => {
         this.dialog = null;
-        if (event.result && type !== "alert") this.accepted++;
+        if (event.result && ["confirm", "prompt"].includes(type)) this.seen.accepted++;
       });
       await cdp.send("Page.enable");
     } catch {}
@@ -223,10 +278,7 @@ export class ChromePage {
   async armSubmit(selector, read, expected) {
     this.armed = null;
     await this.guard(selector);
-    if (!this.watching) {
-      await this.raw.exposeBinding(PRESS_SIGNAL, (_source, said) => { this.said.push(said); });
-      this.watching = true;
-    }
+    await this.listen();
     const key = randomUUID();
     const found = await this.raw.evaluateHandle(
       `(${WATCH_PRESS})(${read}, ${JSON.stringify({ selector, expected, key, signal: PRESS_SIGNAL })})`);
@@ -254,14 +306,18 @@ export class ChromePage {
   // 주소는 경로만 준다(인수에는 개인정보가 있을 수 있다).
   pendingRequests() { return [...this.waiting].map(request => new URL(request.url()).pathname); }
   async info() { return { dialog: this.dialog ? { type: this.dialog.type(), message: this.dialog.message() } : null,
-    dialogs: this.dialogs, accepted: this.accepted }; }
+    dialogs: this.dialogs }; }
   async acceptDialog() {
     if (!this.dialog) return false;
     if (isSubmitDialog(this.dialog.message()) && !this.submitApproved) throw new SubmitBlocked(blockedMessage(this.dialog.message()));
     const dialog = this.dialog;
     this.dialog = null;
     await dialog.accept();
-    if (this.pendingClick) await this.pendingClick;
+    // 누름은 화면의 처리가 끝나야 끝난다. 그 사이 다른 창(거절 알림 등)이 뜨면 기다리지 않는다
+    let done = !this.pendingClick;
+    this.pendingClick?.finally(() => { done = true; }).catch(() => {});
+    while (!done && !this.dialog) await sleep(20);
+    if (!this.dialog) await this.pendingClick;
     return true;
   }
 }

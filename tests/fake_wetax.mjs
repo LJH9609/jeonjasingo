@@ -19,7 +19,10 @@ export const row = (changes = {}) => {
 const HEAD = '<!doctype html><html lang="ko"><meta charset="utf-8"><body><a href="#">로그아웃</a>';
 const uploadPage = config => `${HEAD}<input type="file" id="file"><a href="#" onclick="location.href='${VALIDATION_PATH}'">다음</a>
 <script>if (${!!config.leftover}) fetch('/answer?ms=60000');</script></body></html>`;
-const resultPage = who => `${HEAD}<div>양도소득분 회계파일신고가 정상적으로 완료되었습니다.</div><div>${who}</div></body></html>`;
+// 결과 화면. after(밀리초) 뒤에 그린다. who를 주면 낸 것 대신 그 글이 나오고, silent면 완료 글이 끝내 나오지 않는다.
+const resultPage = (sent, { after = 0, who = sent, silent = false } = {}) => `${HEAD}<div id="out">처리 결과</div><script>
+if (!${silent}) setTimeout(() => { document.getElementById('out').innerHTML = '<div>양도소득분 회계파일신고가 정상적으로 완료되었습니다.</div><div>' +
+  ${JSON.stringify(who)} + '</div>'; }, ${after});</script></body></html>`;
 const validationPage = config => `${HEAD}<div id="titleMsg">검증 중입니다.</div><div id="div_errList" style="display:none">오류자료</div>
 <table id="tbl_dclrList"><tbody></tbody></table><button id="btnSend" onclick="window.press()">제출</button>
 <script>
@@ -55,7 +58,7 @@ export async function launch() {
 
 /** 가짜 화면을 붙인 실행 한 벌. screen은 validationPage의 config(또는 몇 번째로 연 화면인지 받아 config를 주는 함수, script는
  *  화면에서 돌 스크립트), hooks.approve는 사용자 확인 창을 대신한다. */
-export async function setup(t, browser, dir, screen, { approve = async () => true, ...changes } = {}) {
+export async function setup(t, browser, dir, screen, { approve = async () => true, result = {}, ...changes } = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const received = [];
@@ -64,7 +67,7 @@ export async function setup(t, browser, dir, screen, { approve = async () => tru
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     const html = { [new URL(UPLOAD_URL).pathname]: () => uploadPage(typeof screen === "function" ? {} : screen),
-      [RESULT_PATH]: () => resultPage(received.at(-1) ?? ""), [VALIDATION_PATH]: () => validationPage(screenConfig()) }[url.pathname]?.();
+      [RESULT_PATH]: () => resultPage(received.at(-1) ?? "", result), [VALIDATION_PATH]: () => validationPage(screenConfig()) }[url.pathname]?.();
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === "/answer") {
       await new Promise(resolve => setTimeout(resolve, Number(url.searchParams.get("ms"))).unref());

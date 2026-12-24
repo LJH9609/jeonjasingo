@@ -74,7 +74,7 @@ py -m hometax.split <스캔.pdf> <신고파일.01...> [--out 폴더] --apply "�
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m ruff check .
-node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs tests/wetax_stale_result.test.mjs
+node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs tests/wetax_stale_result.test.mjs tests/wetax_submit_states.test.mjs
 ```
 
 검사는 가상 자료만 쓴다. 실제 사이트 제출·접수의 증거가 아니다. 현재 검증 상태는 [제출 검증표](docs/taxfiling-verification-20261023.md), 범위와 근거는 [홈택스 결정 0011](docs/decisions/0011-hometax-submission.md)·[위택스 결정 0016](docs/decisions/0016-wetax-transfer-submission.md)·[수임동의 결정 0029](docs/decisions/0029-hometax-engagement-consent.md)에 있다.

@@ -122,6 +122,24 @@ def test_wetax_release_clears_a_stuck_record_and_lock_but_never_an_accepted_one(
         wetax_conversion.release(_other(tmp_path), tmp_path)
 
 
+def test_wetax_release_also_clears_the_ego_validation_record(tmp_path):
+    """Ego Lite 검증도 「확인 필요」를 남길 수 있다. 한쪽에 접수 기록이 있으면 어느 쪽도 풀지 않는다."""
+    filing = tmp_path / "가상.Y13"
+    filing.write_bytes(b"x")
+    sha = hashlib.sha256(b"x").hexdigest()
+    ego, chrome = tmp_path / "session.json", tmp_path / "chrome-session.json"
+    stuck = json.dumps({"status": "submitting", "history": {sha: {"status": "submitting"}}})
+    ego.write_text(stuck, encoding="utf-8")
+    (tmp_path / "session.json.lock").write_text("")
+    wetax_conversion.release(filing, tmp_path)
+    assert sha not in json.loads(ego.read_text(encoding="utf-8"))["history"] and not (tmp_path / "session.json.lock").exists()
+    ego.write_text(stuck, encoding="utf-8")
+    chrome.write_text(json.dumps({"history": {sha: {"status": "submitted"}}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="풀지 않습니다"):
+        wetax_conversion.release(filing, tmp_path)
+    assert ego.read_text(encoding="utf-8") == stuck
+
+
 def _other(tmp_path):
     other = tmp_path / "다른.Y13"
     other.write_bytes(b"y")

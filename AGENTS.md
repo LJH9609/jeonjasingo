@@ -32,4 +32,4 @@
 
 ## 검증
 
-`.\.venv\Scripts\python.exe -m pytest -q`, `.\.venv\Scripts\python.exe -m ruff check .`, `node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs tests/wetax_stale_result.test.mjs`. 실제 Chrome(헤드리스, 가짜 페이지) 잠금 시험 `tests/test_submit_guard_browser.py`도 `.venv`에서 함께 돈다(Playwright가 없는 CI에서는 건너뜀). `tests/wetax_stale_result.test.mjs`는 헤드리스 Chrome의 가짜 위택스 화면(`tests/fake_wetax.mjs`)에서 돈다.
+`.\.venv\Scripts\python.exe -m pytest -q`, `.\.venv\Scripts\python.exe -m ruff check .`, `node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs tests/wetax_stale_result.test.mjs tests/wetax_submit_states.test.mjs`. 실제 Chrome(헤드리스, 가짜 페이지) 잠금 시험 `tests/test_submit_guard_browser.py`도 `.venv`에서 함께 돈다(Playwright가 없는 CI에서는 건너뜀). `tests/wetax_stale_result.test.mjs`와 `tests/wetax_submit_states.test.mjs`(단계마다 무슨 일로 멈추든 이력과 안내가 맞는지 보는 표)는 헤드리스 Chrome의 가짜 위택스 화면(`tests/fake_wetax.mjs`)에서 돈다.

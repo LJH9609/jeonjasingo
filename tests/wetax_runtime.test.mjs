@@ -81,18 +81,23 @@ async function fixture(t, options={}) {
     auto_submit:options.auto_submit ?? true, user_submit_wait_ms:options.wait_ms ?? 50, user_submit_poll_ms:1};
   const calls=[];
   const screen=valid();
+  let listed=false;  // 「다음」을 눌러 검증 화면이 열렸다
   const page={label:"p1",
     async url(){return "https://www.wetax.go.kr/etr/lit/b0703/B070301M11.do";},
     async goto(url){
       calls.push(["goto",url]);
-      // 검증 뒤(표식 있음) 업로드 화면으로 옮기면 제출 단추가 없는 화면이 된다. moveFails면 그대로 남는다(옮기기 실패).
-      if (screen.marker && url.endsWith("B070301M10.do") && !options.moveFails) {
+      // 업로드 화면으로 옮기면 제출 단추가 없는 화면이 된다. moveFails면 검증 뒤에는 그대로 남는다(옮기기 실패).
+      if (url.endsWith("B070301M10.do") && !(options.moveFails && listed)) {
         screen.pathname="/etr/lit/b0703/B070301M10.do"; screen.submitVisible=false;
       }
     }, async waitForSelector(){}, async waitForFunction(){},
     async waitForURL(){}, async waitForLoadState(){},
     async setInputFiles(selector,files){calls.push(["upload",files]);},
-    async click(selector){calls.push(["click",selector]);return {};},
+    async click(selector){
+      calls.push(["click",selector]);
+      if (selector==='text="다음"') {listed=true; screen.pathname=VALIDATION_PATH; screen.submitVisible=true;}
+      return {};
+    },
     async armSubmit(){return options.armed ?? true;},
     async pressSubmit(){
       calls.push(["click","#btnSend"]);
@@ -451,7 +456,60 @@ test("신고인 표기: 전각·반각과 영문 대소문자는 같게 보고 �
   }
 });
 
-test("위택스가 성명 차이로 멈추면 홈택스 접수와 별개임을 알린다", () => {
-  const stop=compareOwner("가상인","가상타인").stop;
-  assert(stop.includes("홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요"));
+test("위택스가 성명 차이로 멈추면 홈택스 접수와 별개임을 알린다", async t => {
+  const {config}=await fixture(t,{auto_submit:false});
+  const lines=[];
+  await run({...config,action:"run",owner:"가상타인"},m=>lines.push(m));
+  const error=lines.find(m=>m.startsWith("ERROR "));
+  assert(error.includes("홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요"));
+  assert.match(error,/다시 진행하기 전에 위택스 신고내역/);
+});
+
+test("결과 화면의 성명·금액은 다른 글자의 일부여서는 안 된다", () => {
+  const rows=[{jurisdiction:"가상시",name:"가상인",year:"2026",due_date:"2027-03-02",payable:1000}];
+  const done=(name,amount)=>`양도소득분 회계파일신고가 정상적으로 완료되었습니다.\n1\t가상시\t${name}\t2026\t2027-03-02\t${amount}\n신고내역`;
+  assert.equal(classifyResult(RESULT_PATH,done("가상인","1,000"),rows),"submitted");
+  assert.equal(classifyResult(RESULT_PATH,done("가상인","1,000원"),rows),"submitted");
+  for (const [name,amount] of [["가상인수","1,000"],["가상인","21,000"],["가상인","1,000,000"]]) {
+    assert.equal(classifyResult(RESULT_PATH,done(name,amount),rows),"submission_unknown",`${name} ${amount}`);
+  }
+});
+
+test("결과 화면으로 넘어가는 순간에 읽다 끊겨도 이어서 접수를 확인한다", async t => {
+  let broken=0;
+  const {config}=await fixture(t,{auto_submit:false,wait_ms:3000,
+    async onPoll(){ if (!broken++) throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation"); },
+    paths:[RESULT_PATH], result:"제출 완료 접수번호 123456789012"});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(JSON.parse(lines.find(m=>m.startsWith("RESULT ")).slice(7)).status,"submitted");
+});
+
+test("다른 브라우저 실행이 남긴 「확인 필요」도 파일을 올리기 전에 막는다", async t => {
+  const {config,calls,dir}=await fixture(t,{auto_submit:false});
+  const other=join(dir,"other.json");
+  await writeFile(other,JSON.stringify({history:{[config.sha256]:{status:"submitting"}}}));
+  const lines=[];
+  await run({...config,action:"run",other_state_file:other},m=>lines.push(m));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출 여부를 모릅니다")));
+  assert(!calls.some(c=>c[0]==="upload"));
+});
+
+test("누름을 지켜보지 못하는 화면(Ego Lite)도 결과 화면에 가 있으면 「확인 필요」로 남긴다", async t => {
+  for (const pathname of [RESULT_PATH,"/etr/lit/b0703/other.do"]) {
+    const {config,calls}=await fixture(t,{auto_submit:false,view:{pathname,rows:[]}});
+    const lines=[];
+    await run({...config,browser:"ego"},m=>lines.push(m));
+    assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출 여부를 모릅니다")),lines.at(-1));
+    assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+    if (pathname===RESULT_PATH) assert.notEqual(calls.at(-1)[0],"goto");  // 접수 결과가 보이는 화면을 떠나지 않는다
+  }
+});
+
+test("브라우저 오류 글은 그대로 내지 않고 우리말 까닭으로 감싼다", async t => {
+  const {config,task}=await fixture(t,{auto_submit:false});
+  task.page().waitForURL=async()=>{throw new Error('page.waitForURL: Timeout 30000ms exceeded.\nwaiting for text="다음"');};
+  const lines=[];
+  await run(config,m=>lines.push(m));
+  assert.match(lines.at(-1),/^ERROR 위택스 화면을 읽거나 조작하지 못했습니다\(page.waitForURL: Timeout 30000ms exceeded\.\)\. /);
 });

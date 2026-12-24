@@ -237,10 +237,13 @@ test("사용자가 확인을 누른 뒤 화면이 그대로여도 시간이 지�
   assert.equal(fake.path(), VALIDATION_PATH);
 });
 
-for (const [name, html] of [["총 건수와 쪽 번호(d3)", "<div>총 2건 <a>1</a> <a>2</a></div>"], ["총 건수만", "<p>전체 신고건수 : 12건</p>"],
-  ["쪽 번호만", "<div><strong>1</strong><a href=\"#\">2</a></div>"]]) {
+// 하나만 있으면 목록 바로 옆일 때만 목록의 것으로 본다. 화면 다른 곳의 것은 wetax_submit_states 시험이 본다.
+for (const [name, html, where] of [["총 건수와 쪽 번호(d3)", "<div>총 2건 <a>1</a> <a>2</a></div>", "document.body, 'beforeend'"],
+  ["총 건수만", "<p>전체 신고건수 : 12건</p>", "$('tbl_dclrList'), 'beforebegin'"],
+  ["쪽 번호만", "<div><strong>1</strong><a href=\"#\">2</a></div>", "$('tbl_dclrList'), 'afterend'"]]) {
   test(`목록이 한 줄이어도 화면에 더 있다고 나오면 멈춘다: ${name}`, async t => {
-    const fake = await go(t, { script: `${PAINT} paint(OUR); document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(html)});` });
+    const fake = await go(t, { script: `${PAINT} paint(OUR);
+      ((at, where) => at.insertAdjacentHTML(where, ${JSON.stringify(html)}))(${where});` });
     if (fake) stopped(fake, /한 건보다 많/);
   });
 }
