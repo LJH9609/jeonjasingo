@@ -70,24 +70,35 @@ def classify_pdf(path: Path) -> Item:
     return Item(str(path), "scan", SCAN)
 
 
-def late_filing_reason(path: Path) -> str:
-    """기한후신고 파일(이름 끝 .03)을 받지 않는 까닭. 기한후신고 파일이 아니면 빈 문자열.
+# 기한후신고(신고구분 상세코드 03)가 「해당여부 ×」로 적힌 국세청 파일설명서의 자리: 「6. 파일명 부여 방법」의 상세코드 표.
+# 2026-12-24 홈택스 자료실에서 받은 원본(SHA-256 앞자리 157a0265, 75846d5a)에서 확인했다.
+NO_LATE_FILING = {"상속세": "상속세 전자신고 파일설명서(2026년 2월) 8쪽", "증여세": "증여세 전자신고 파일설명서(2025년 10월 v2.0) 9쪽"}
 
-    이름 끝 두 자리는 신고구분상세코드다. 양도소득세 파일설명서 V5.17은 03 기한후신고를 받지만 홈택스에서 어느 메뉴로 올리는지
-    화면 기록이 없고, conversion은 예정·확정신고만 고른다. 상속세(2026년 2월)·증여세(2025년 10월 v2.0) 설명서는 03을 해당 없음(×)으로
-    적었다(2026-12-24 확인)."""
-    if path.suffix.lower() != ".03":
+
+def late_filing_reason(path: Path) -> str:
+    """기한후신고 파일을 받지 않는 까닭. 기한후신고 파일이 아니면 빈 문자열.
+
+    이름 끝 두 자리(.03)나 01 레코드의 신고구분상세코드(양도소득세 36~37, 증여세·상속세 27~28바이트)가 03이면 기한후신고다. 이름만
+    .01로 바꾼 파일도 받지 않는다. 양도소득세 파일설명서 V5.17(26쪽)은 03을 받지만 홈택스에서 어느 메뉴로 올리는지 화면 기록이
+    없고, conversion은 예정·확정신고만 고른다. 상속세·증여세는 NO_LATE_FILING."""
+    named = path.suffix.lower() == ".03"
+    if not named and path.suffix.lower() != ".01":
         return ""
-    tax = FORMS.get(path.read_bytes()[2:7].decode("ascii", "replace"))
+    raw = path.read_bytes()
+    tax = FORMS.get(raw[2:7].decode("ascii", "replace"))
     if tax is None:
+        return ""
+    at = slice(35, 37) if tax == "양도소득세" else slice(26, 28)
+    if not named and not any(line[:2] == b"01" and line[at] == b"03" for line in raw.splitlines()):
         return ""
     if tax == "양도소득세":
         why = ("이 프로그램은 예정신고·확정신고 메뉴로만 올릴 수 있어, 기한후신고 파일은 틀린 메뉴로 들어갈 수 있습니다. "
                "홈택스에서 기한후신고 메뉴를 직접 골라 신고하세요.")
     else:
-        why = (f"국세청 파일설명서에 따르면 {tax} 기한후신고는 전자파일로 받지 않습니다. "
+        why = (f"국세청 {NO_LATE_FILING[tax]}의 신고구분 상세코드 표에 기한후신고는 해당 없음(×)으로 적혀 있습니다. "
                "홈택스에서 직접 작성하거나 서면으로 신고하세요.")
-    return f"{path.name}: {tax} 기한후신고 파일(.03)이라 올리지 않았습니다. {why} 이름을 .01로 바꿔 올리지 마세요."
+    what = "파일(.03)이라" if named else "파일(이름은 .01이지만 내용의 신고구분 상세코드가 03)이라"
+    return f"{path.name}: {tax} 기한후신고 {what} 올리지 않았습니다. {why} 이름을 .01로 바꿔 올리지 마세요."
 
 
 def classify(path: Path) -> Item:
@@ -100,6 +111,8 @@ def classify(path: Path) -> Item:
         if not form.strip():
             raise ValueError(f"{path.name}: 빈 파일이거나 서식코드가 없습니다.")
         if form in FORMS:
+            if late := late_filing_reason(path):
+                raise ValueError(late)
             return Item(str(path), "hometax", FORMS[form])
         raise ValueError(f"{path.name}: 서식코드 {form}는 지원하지 않는 홈택스 신고 파일입니다.")
     raise ValueError(late_filing_reason(path) or f"{path.name}: 홈택스(.01)·위택스(.Y13) 신고 파일이 아닙니다.")

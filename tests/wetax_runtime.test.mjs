@@ -19,6 +19,21 @@ test("검증 오류·빈 목록·여러 건·구조 변경은 제출 목록으�
   }
 });
 
+test("환급·빈칸·못 읽은 칸은 알아볼 수 있는 까닭으로 멈춘다", () => {
+  for (const [at, shown, word] of [[5,"-1,000","환급"],[5,"△1,000","환급"],[5,"(1,000)","환급"],[5,"","「납부예정금액」 칸이 비어"],
+    [5,"-","「납부예정금액」 칸이 비어"],[5,"1,000원","1,000원"],[2,"","「성명」 칸이 비어"],[3,"2026년","귀속연도"],[4,"","「납기일」 칸이 비어"]]) {
+    const cells=[...valid().rows[0]];
+    cells[at]=shown;
+    assert.throws(() => validationRows({...valid(),rows:[cells]}), error => error.message.includes(word) && !error.message.includes("구조"), `${at} ${shown}`);
+  }
+  assert.throws(() => validationRows({...valid(),rows:[["2",...valid().rows[0].slice(1)]]}), /구조/);
+});
+
+test("화면의 전체 건수나 다음 쪽 번호가 한 건보다 많다고 하면 한 줄이어도 멈춘다", () => {
+  assert.equal(validationRows({...valid(),total:1,morePages:false}).length,1);
+  for (const more of [{total:2},{morePages:true}]) assert.throws(() => validationRows({...valid(),...more}), /한 건보다 많/);
+});
+
 test("파일·행·검증 표식·경로·상태가 바뀌면 제출을 거부한다", () => {
   const state={status:"validated",sha256:"hash",marker:"marker",rows:validationRows(valid())};
   const current={sha256:"hash",marker:"marker",rows:state.rows,pathname:VALIDATION_PATH};
@@ -77,13 +92,12 @@ async function fixture(t, options={}) {
     }, async waitForSelector(){}, async waitForFunction(){},
     async waitForURL(){}, async waitForLoadState(){},
     async setInputFiles(selector,files){calls.push(["upload",files]);},
-    async click(selector){
-      calls.push(["click",selector]);
-      if (selector==="#btnSend") {
-        if (options.onSubmitClick) await options.onSubmitClick(config);
-        return {dialog:{message: options.dialog ?? "제출하시겠습니까?"}};
-      }
-      return {};
+    async click(selector){calls.push(["click",selector]);return {};},
+    async armSubmit(){return options.armed ?? true;},
+    async pressSubmit(){
+      calls.push(["click","#btnSend"]);
+      if (options.onSubmitClick) await options.onSubmitClick(config);
+      return {pressed:true,dialog:{message: options.dialog ?? "제출하시겠습니까?"},...options.press};
     },
     async info(){return {};}, async acceptDialog(){calls.push(["accept"]);},
     async approveSubmit(c,what){calls.push(["approve",what]);return options.approve ?? true;},
@@ -143,6 +157,24 @@ test("제출 확인창이 다르면 승인하지 않고 재시작 때 재제출�
   const previous=calls.length;
   await run({...config,action:"run"});
   assert.equal(calls.length,previous);
+});
+
+test("누르기 바로 앞에 화면을 다시 확인하지 못하면 누르지 않고 이력도 남기지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{armed:false});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert(!calls.some(c=>c[0]==="click" && c[1]==="#btnSend"));
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("누르지 않았습니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history?.[config.sha256],undefined);
+});
+
+test("눌렀는지 알 수 없으면 확인 창이 떠 있어도 승인하지 않고, 다시 실행해도 누르지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{press:{pressed:false}});
+  await run({...config,action:"run"});
+  assert(!calls.some(c=>c[0]==="accept"));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+  await run({...config,action:"run"});
+  assert.equal(calls.filter(c=>c[0]==="click" && c[1]==="#btnSend").length,1);
 });
 
 test("제출 확인창에서 파일이 바뀌면 승인하지 않는다",async t=>{

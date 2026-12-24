@@ -25,55 +25,90 @@ async function fileHash(config) {
   if (digest !== config.sha256) throw new Error("원본 신고 파일이 변경되었습니다. 다시 선택하고 검증하세요.");
   return digest;
 }
-async function view(page) {
-  return page.evaluate(() => {
-    const visible = e => !!e?.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
-    return {
-      title: document.querySelector("#titleMsg")?.textContent?.trim() || "",
-      submitVisible: visible(document.querySelector("#btnSend")),
-      errorVisible: visible(document.querySelector("#div_errList")),
-      rows: [...document.querySelectorAll("#tbl_dclrList tbody tr")].map(tr => [...tr.querySelectorAll("td")].map(td => td.textContent.trim())),
-      marker: document.documentElement.dataset.yangdoseoksaValidation || "",
-      upload: document.documentElement.dataset.yangdoseoksaUpload || "",
-      loading: document.readyState !== "complete",
-      pathname: location.pathname,
-    };
-  });
-}
+// 화면 안에서 돈다. 자동 제출의 누름을 지키는 스크립트(chrome.mjs WATCH_PRESS)도 같은 것을 쓰므로 바깥 이름을 쓰지 않는다.
+// total(「총 N건」)·morePages(목록 뒤의 쪽 번호 2)는 실제 화면에 있는지 모른다. 있을 때만 목록이 한 건인지 견준다.
+const READ_VIEW = () => {
+  const visible = e => !!e?.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
+  const table = document.querySelector("#tbl_dclrList");
+  const totals = [...(document.body?.innerText ?? "").matchAll(/(?:총|전체)\s*(?:신고\s*)?(?:건수)?\s*[:：]?\s*(\d[\d,]*)\s*건/g)];
+  return {
+    title: document.querySelector("#titleMsg")?.textContent?.trim() || "",
+    submitVisible: visible(document.querySelector("#btnSend")),
+    errorVisible: visible(document.querySelector("#div_errList")),
+    rows: [...document.querySelectorAll("#tbl_dclrList tbody tr")].map(tr => [...tr.querySelectorAll("td")].map(td => td.textContent.trim())),
+    total: Math.max(0, ...totals.map(found => Number(found[1].replaceAll(",", "")))),
+    morePages: !!table && [...document.querySelectorAll("a,button")].some(e => e.textContent.trim() === "2" && visible(e) &&
+      !e.closest("#tbl_dclrList tbody") && !!(table.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    marker: document.documentElement.dataset.yangdoseoksaValidation || "",
+    upload: document.documentElement.dataset.yangdoseoksaUpload || "",
+    loading: document.readyState !== "complete",
+    pathname: location.pathname,
+  };
+};
+async function view(page) { return page.evaluate(READ_VIEW); }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const RESULT_TITLE = /완료|오류/;
 
 // 다른 건의 신고 목록과 「제출」을 화면에 남겨 두지 않는다. 옮기지 못했으면 덧붙일 말을 돌려준다.
 async function leaveList(page) {
-  try { await page.goto(UPLOAD_URL); return ""; }
-  catch { return " 화면을 업로드 화면으로 옮기지 못했습니다. 신고 목록이 그대로 떠 있을 수 있습니다."; }
+  if ((await page.info?.())?.dialog) return " 알림 창이 떠 있어 화면을 옮기지 못했습니다. 신고 목록이 그대로 떠 있을 수 있습니다.";
+  for (let i = 0; i < 4; i++) {
+    try { await page.goto(UPLOAD_URL); return ""; }
+    catch (error) {  // 화면이 스스로 다시 불러오는 중이면 끊긴다. 그때만 잠깐 뒤 다시 옮긴다
+      if (!/interrupted|ERR_ABORTED|detached/i.test(error.message)) break;
+      await sleep(500);
+    }
+  }
+  return " 화면을 업로드 화면으로 옮기지 못했습니다. 신고 목록이 그대로 떠 있을 수 있습니다.";
+}
+
+// 알림 창이 떠 있으면 화면 읽기는 창이 닫힐 때까지 답하지 않는다. 시한이 지나면 null을 준다(답이 오면 {value}).
+async function bounded(config, work, deadline) {
+  const done = work.then(value => ({ value }));
+  done.catch(() => {});
+  for (;;) {
+    const got = await Promise.race([done, sleep(config.settle_poll_ms ?? 250)]);
+    if (got) return got;
+    await cancelled(config);
+    if (Date.now() >= deadline) return null;
+  }
 }
 
 // 「다음」을 누른 뒤 방금 올린 파일의 검증 결과가 다 그려지기를 기다린다. 앞 결과가 먼저 보였다가 바뀔 수 있어, 답을 기다리는
 // 요청이 없고 같은 결과가 이어질 때만 쓴다(2026-12-24). 확인하지 못하면 멈춘다. Ego Lite는 요청을 셀 수 없어(검증 전용)
 // 결과가 이어지는지만 본다. 화면에 파일 이름 칸이 있다는 기록이 없어 이름으로는 가르지 못한다.
-const shownResult = v => JSON.stringify([v.title, v.submitVisible, v.errorVisible, v.rows]);
-async function settledResult(page, config, emit, upload, before) {
+// 자동 제출은 사용자 확인 창을 받은 뒤 한 번 더 부른다(upload·before 없이).
+const shownResult = v => JSON.stringify([v.title, v.submitVisible, v.errorVisible, v.rows, v.total, v.morePages]);
+async function settledResult(page, config, emit, upload = null, before = null) {
   const deadline = Date.now() + (config.settle_wait_ms ?? 60000);
-  let last = "", since = 0, changed = -1;
+  let last = "", since = 0, changed = -1, dialogs = 0;
+  const stop = async why => {
+    emit(`검증 확인: 결과가 바뀐 횟수 ${changed} · 멈춘 까닭: ${why}`);
+    throw new Error(`위택스 검증 결과가 방금 올린 파일의 것인지 확인하지 못했습니다(${why}). 제출하지 않고 멈췄습니다. 다시 진행하세요.` +
+      await leaveList(page));
+  };
+  const silent = async () => {
+    const dialog = (await page.info?.())?.dialog;
+    return dialog ? `알림 창이 닫히지 않음(「${dialog.message}」)` : "화면이 답하지 않음";
+  };
+  if (!(await bounded(config, dismissKeyboardNotice(page, config), deadline))) await stop(await silent());
   for (;;) {
     await cancelled(config);
+    const read = await bounded(config, view(page), deadline);
+    if (!read) await stop(await silent());
+    const current = read.value;
     const waiting = page.pendingRequests?.() ?? [];
-    const current = await view(page);
+    const opened = (await page.info?.())?.dialogs ?? 0;
     const why = waiting.length ? `답을 기다리는 요청 ${waiting.length}건(${waiting.slice(0, 3).join(", ")})` :
       current.loading ? "화면을 아직 불러오는 중" : !RESULT_TITLE.test(current.title) ? "검증이 끝나지 않음" :
       current.upload === upload && shownResult(current) === before ? "올리기 전에 있던 결과가 그대로임" : "";
     const shown = shownResult(current);
     if (shown !== last) changed++;
-    if (why || shown !== last) since = Date.now();
+    if (why || shown !== last || opened !== dialogs) since = Date.now();  // 창이 떠 있던 동안은 화면이 멈춰 있어 세지 않는다
     last = shown;
-    const note = `검증 확인: 결과가 바뀐 횟수 ${changed}`;
-    if (!why && Date.now() - since >= (config.settle_ms ?? 1500)) { emit(note); return current; }
-    if (Date.now() >= deadline) {
-      emit(`${note} · 멈춘 까닭: ${why || "결과가 계속 바뀜"}`);
-      throw new Error(`위택스 검증 결과가 방금 올린 파일의 것인지 확인하지 못했습니다(${why || "결과가 계속 바뀜"}). ` +
-        "제출하지 않고 멈췄습니다. 다시 진행하세요." + await leaveList(page));
-    }
+    dialogs = opened;
+    if (!why && Date.now() - since >= (config.settle_ms ?? 1500)) { emit(`검증 확인: 결과가 바뀐 횟수 ${changed}`); return current; }
+    if (Date.now() >= deadline) await stop(why || "결과가 계속 바뀜");
     await sleep(config.settle_poll_ms ?? 250);
   }
 }
@@ -85,16 +120,16 @@ async function requireSameFiling(page, config, row, emit, show) {
   if (stop) throw new Error(stop + await leaveList(page));
 }
 
-// 제출 단계 바로 앞: 화면이 검증한 목록 그대로이고 신고 파일과 같은지 다시 본다.
+// 제출 단계 바로 앞: 화면이 검증한 목록 그대로이고 신고 파일과 같은지 다시 본다. shown은 그때 읽은 화면이다.
 async function requireCurrentList(page, config, state, emit, show) {
-  let rows;
+  let rows, current;
   try {
-    const current = await view(page);
+    current = await view(page);
     rows = validationRows(current);
     assertPending(state, {...current, rows, sha256: await fileHash(config)});
   } catch (error) { throw new Error(error.message + await leaveList(page)); }
   await requireSameFiling(page, config, rows[0], emit, show);
-  return rows;
+  return { rows, shown: JSON.stringify(current) };
 }
 async function dismissKeyboardNotice(page, config) {
   const selector = await page.evaluate(() => {
@@ -122,7 +157,8 @@ export const NEEDS_CHECK_TEXT = "제출 단계에서 멈춰 제출 여부를 모
   "접수되지 않은 것을 확인했으면 신고 창에서 「확인 필요 풀기」를 고르거나 py -m wetax.conversion release <신고파일>로 풀고 " +
   "다시 진행합니다. 자동 재제출하지 않습니다.";
 // 기다리는 동안 목록이 검증한 한 건이 아니게 되면 알리고 화면을 옮긴 뒤 「확인 필요」로 남긴다. 확인 창이 떴거나 요청이 가는
-// 중이면 사용자가 제출하는 중일 수 있어 화면을 옮기지 않고 알리기만 한다(2026-12-24).
+// 중이거나 「확인」을 눌렀으면 사용자가 제출하는 중일 수 있어 화면을 옮기지 않고 알리기만 한다(2026-12-24). 기다리는 동안 창이 한 번이라도
+// 떴으면 취소했더라도 「미제출」로 되돌리지 않는다.
 export async function waitForUserSubmit(page, config, state, emit = () => {}) {
   const poll = config.user_submit_poll_ms ?? 1000;
   const deadline = Date.now() + (config.user_submit_wait_ms ?? USER_SUBMIT_WAIT_MS);
@@ -131,11 +167,17 @@ export async function waitForUserSubmit(page, config, state, emit = () => {}) {
     try { return JSON.stringify(validationRows(current)) === JSON.stringify(state.rows); }
     catch { return false; }
   };
+  const began = await page.info?.();
+  const since = (info, count) => (info?.[count] ?? 0) - (began?.[count] ?? 0);
+  const asked = async () => {
+    const info = await page.info?.();
+    return !!info?.dialog || since(info, "dialogs") > 0 || !!page.pendingRequests?.().length;
+  };
   const untouched = async () => {
     try {
+      if (await asked()) return false;
       const current = await view(page);
-      const info = await page.info?.();
-      return current.pathname === VALIDATION_PATH && current.submitVisible && !info?.dialog && ours(current);
+      return current.pathname === VALIDATION_PATH && current.submitVisible && ours(current) && !(await asked());
     } catch { return false; }
   };
   const listChanged = async () => {
@@ -144,7 +186,10 @@ export async function waitForUserSubmit(page, config, state, emit = () => {}) {
       return current.pathname === VALIDATION_PATH && !ours(current);
     } catch { return false; }  // 화면이 넘어가는 중
   };
-  const submitting = async () => !!(await page.info?.())?.dialog || !!page.pendingRequests?.().length;
+  const submitting = async () => {
+    const info = await page.info?.();
+    return !!info?.dialog || since(info, "accepted") > 0 || !!page.pendingRequests?.().length;
+  };
   let changed = 0;
   const giveBack = async () => {
     if (!(await untouched())) return false;
@@ -261,11 +306,10 @@ export async function run(config, emit = message => console.log(message), driver
       await page.click('text="다음"');
       await page.waitForURL("**" + VALIDATION_PATH, { timeout: 30000 });
       await page.waitForFunction(() => /완료|오류/.test(document.querySelector("#titleMsg")?.textContent || ""), undefined, { timeout: 120000 });
-      await dismissKeyboardNotice(page, config);
       const result = await settledResult(page, config, emit, upload, before);
       let rows;
       try { rows = validationRows(result); }
-      catch (error) {  // 서식검증 오류면 오류자료를 볼 수 있게 화면을 그대로 둔다
+      catch (error) {  // 서식검증 오류면 화면을 옮기지 않는다. Ego Lite에서는 오류자료를 볼 수 있다(Chrome은 끝나면 창을 닫는다)
         throw new Error(error.message + (result.errorVisible || result.title.includes("오류") ? "" : await leaveList(page)));
       }
       await requireSameFiling(page, config, rows[0], emit, config.action === "prepare");
@@ -281,7 +325,7 @@ export async function run(config, emit = message => console.log(message), driver
     }
     await cancelled(config);
     // 이력을 submitting으로 남기기 전에 견준다. 사용자 제출도 자동 제출도 같다.
-    const rows = await requireCurrentList(page, config, state, emit, true);
+    const { rows } = await requireCurrentList(page, config, state, emit, true);
     if (config.auto_submit) {
       // 프로그램이 누르는 길은 사용자 전용 확인 창에서 「예」를 받을 때만 열린다(2026-12-18). 이력을 남기기 전에 묻는다.
       const details = [`신고 파일: ${path.basename(config.filing)}`,
@@ -290,7 +334,13 @@ export async function run(config, emit = message => console.log(message), driver
         throw new Error("사용자 확인 창에서 「예」를 받지 못해 제출 단추를 누르지 않았습니다. 제출은 사용자가 Chrome 화면에서 직접 하세요. " +
           "(AI·자동 작업은 여기서 멈추고 보고합니다.)");
       }
-      await requireCurrentList(page, config, state, emit, false);  // 확인 창이 떠 있는 동안 목록이 바뀌었을 수 있다
+      // 확인 창이 떠 있는 동안 화면이 바뀌었거나 바뀌는 중일 수 있다. 잠잠해진 뒤 다시 견주고, 그때의 단추를 잡아 둔다.
+      await settledResult(page, config, emit);
+      const { shown } = await requireCurrentList(page, config, state, emit, false);
+      if (!(await page.armSubmit?.("#btnSend", READ_VIEW, shown))) {
+        throw new Error("「제출」을 누르기 바로 앞에 위택스 화면이 대조한 목록 그대로인지 확인하지 못해 누르지 않았습니다. 다시 진행하세요." +
+          await leaveList(page));
+      }
     }
     state.history ??= {};
     state.status = "submitting";
@@ -298,10 +348,12 @@ export async function run(config, emit = message => console.log(message), driver
     await save(config.state_file, state);
     if (config.auto_submit) {  // 명시적으로 고를 때만 프로그램이 「제출」과 확인 창을 누른다
       emit("STEP 제출");
-      const receipt = await page.click("#btnSend");
-      const info = await page.info();
-      const dialog = receipt?.dialog ?? info.dialog;
-      if (!dialog || dialog.message !== "제출하시겠습니까?") throw new Error("제출 확인창을 확인하지 못했습니다. 화면에서 접수 여부를 확인하세요.");
+      const press = await page.pressSubmit(config.submit_click_ms);
+      if (!press.pressed || press.dialog?.message !== "제출하시겠습니까?") {  // 다시 누르지 않고 「확인 필요」로 남긴다
+        const why = press.blocked ? "「제출」을 누르는 순간 신고 목록이 대조한 것과 달라져 누름을 막았습니다." :
+          press.pressed ? "제출 확인창을 확인하지 못했습니다." : "대조한 「제출」 단추를 누른 것을 확인하지 못했습니다(화면이 바뀌었거나 단추가 눌리지 않음).";
+        throw new Error(why + (press.pressed ? "" : await leaveList(page)) + " " + NEEDS_CHECK_TEXT);
+      }
       await cancelled(config);
       await fileHash(config);
       await page.acceptDialog();

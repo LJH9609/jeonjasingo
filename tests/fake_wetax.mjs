@@ -17,10 +17,11 @@ export const row = (changes = {}) => {
 };
 
 const HEAD = '<!doctype html><html lang="ko"><meta charset="utf-8"><body><a href="#">로그아웃</a>';
-const uploadPage = `${HEAD}<input type="file" id="file"><a href="#" onclick="location.href='${VALIDATION_PATH}'">다음</a></body></html>`;
-const resultPage = `${HEAD}<div>양도소득분 회계파일신고 결과</div></body></html>`;
+const uploadPage = config => `${HEAD}<input type="file" id="file"><a href="#" onclick="location.href='${VALIDATION_PATH}'">다음</a>
+<script>if (${!!config.leftover}) fetch('/answer?ms=60000');</script></body></html>`;
+const resultPage = who => `${HEAD}<div>양도소득분 회계파일신고가 정상적으로 완료되었습니다.</div><div>${who}</div></body></html>`;
 const validationPage = config => `${HEAD}<div id="titleMsg">검증 중입니다.</div><div id="div_errList" style="display:none">오류자료</div>
-<table id="tbl_dclrList"><tbody></tbody></table><button id="btnSend" onclick="window.sent = true">제출</button>
+<table id="tbl_dclrList"><tbody></tbody></table><button id="btnSend" onclick="window.press()">제출</button>
 <script>
 const C = ${JSON.stringify(config)};
 const $ = id => document.getElementById(id);
@@ -30,9 +31,17 @@ window.paint = r => {
   document.querySelector('#tbl_dclrList tbody').innerHTML = (r.title ? [] : r.rows)
     .map(cells => '<tr>' + cells.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('');
 };
+// 「제출」: 확인 창을 받으면 그때 화면에 있는 목록이 서버로 간다. 서버가 받은 것은 fake.received에 남는다.
+window.press = () => {
+  window.sent = true;
+  const who = document.querySelector('#tbl_dclrList').innerText;
+  if (confirm('제출하시겠습니까?')) fetch('/sent?who=' + encodeURIComponent(who)).then(() => { location.href = '${RESULT_PATH}'; });
+};
+window.answer = ms => fetch('/answer?ms=' + ms);
 if (C.old) paint(C.old);
 if (C.stuck) fetch('/answer?ms=60000');
 if (C.mine) fetch('/answer?ms=' + (C.doneAt || 0)).then(() => paint(C.mine));
+${config.script || ""}
 </script></body></html>`;
 
 export async function launch() {
@@ -44,23 +53,32 @@ export async function launch() {
   }
 }
 
-/** 가짜 화면을 붙인 실행 한 벌. screen은 validationPage의 config, hooks.approve는 사용자 확인 창을 대신한다. */
+/** 가짜 화면을 붙인 실행 한 벌. screen은 validationPage의 config(또는 몇 번째로 연 화면인지 받아 config를 주는 함수, script는
+ *  화면에서 돌 스크립트), hooks.approve는 사용자 확인 창을 대신한다. */
 export async function setup(t, browser, dir, screen, { approve = async () => true, ...changes } = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
+  const received = [];
+  let opened = 0;
+  const screenConfig = () => typeof screen === "function" ? screen(++opened) : screen;
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
-    const html = { [new URL(UPLOAD_URL).pathname]: uploadPage, [RESULT_PATH]: resultPage,
-      [VALIDATION_PATH]: validationPage(screen) }[url.pathname];
+    const html = { [new URL(UPLOAD_URL).pathname]: () => uploadPage(typeof screen === "function" ? {} : screen),
+      [RESULT_PATH]: () => resultPage(received.at(-1) ?? ""), [VALIDATION_PATH]: () => validationPage(screenConfig()) }[url.pathname]?.();
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === "/answer") {
       await new Promise(resolve => setTimeout(resolve, Number(url.searchParams.get("ms"))).unref());
       return route.fulfill({ body: "{}" }).catch(() => {});  // 화면이 먼저 닫혔다
     }
+    if (url.pathname === "/sent") {
+      received.push(url.searchParams.get("who"));
+      return route.fulfill({ body: "{}" });
+    }
     return html ? route.fulfill({ contentType: "text/html; charset=utf-8", body: html }) : route.abort();
   });
   const raw = await context.newPage();
   const page = new ChromePage(raw);
+  await page.watchDialogs?.();
   const asked = [];
   page.approveSubmit = async (config, what, details) => {
     asked.push(details);
@@ -74,6 +92,6 @@ export async function setup(t, browser, dir, screen, { approve = async () => tru
     settle_ms: 300, settle_poll_ms: 50, settle_wait_ms: 3000, user_submit_wait_ms: 1500, user_submit_poll_ms: 50, ...changes };
   const driver = { async connect() { return { spaceId: "fake", page: () => page, async handOff() {} }; } };
   const lines = [];
-  return { raw, page, config, driver, lines, asked, emit: line => lines.push(line),
+  return { raw, page, config, driver, lines, asked, received, emit: line => lines.push(line),
     path: () => new URL(raw.url()).pathname, sent: () => raw.evaluate(() => !!window.sent) };
 }

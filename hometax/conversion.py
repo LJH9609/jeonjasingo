@@ -70,6 +70,8 @@ def check_file(tax: str, filing: Path) -> None:
     form = filing.read_bytes()[2:9].decode("ascii", "replace")
     if prefix and not form.startswith(prefix):
         raise RuntimeError(f"{filing.name}은 {tax} 신고 파일이 아닙니다(서식코드 {form}).")
+    if late := late_filing_reason(filing):  # 이름만 .01인 기한후신고 파일
+        raise RuntimeError(late)
 
 
 def transfer_kind(filing: Path) -> str:

@@ -7,15 +7,29 @@ export function validationRows(view) {
   if (!view.title?.replace(/\s/g, "").includes("신고서식검증이완료되었습니다.")) {
     throw new Error(view.title?.includes("오류") ? "위택스 서식검증 오류입니다. 화면의 오류자료를 확인하세요." : "위택스 검증이 완료되지 않았습니다.");
   }
+  if (view.total > 1 || view.morePages) {  // 보이는 것은 한 줄이어도 다른 신고가 함께 제출될 수 있다
+    const seen = [view.total > 1 && `화면에 전체 ${view.total}건`, view.morePages && "다음 쪽 번호가 있음"].filter(Boolean).join(", ");
+    throw new Error(`위택스 신고 목록이 한 건보다 많아 보입니다(${seen}). 제출하지 않습니다.`);
+  }
   if (!view.submitVisible || view.errorVisible || view.rows.length !== 1) {
     throw new Error("오류 없는 단일 신고 목록을 확인하지 못했습니다. 제출하지 않습니다.");
   }
   const cells = view.rows[0];
-  if (cells.length !== 6 || cells[0] !== "1" || !cells[2] || !/^\d{4}$/.test(cells[3]) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(cells[4]) || !/^\d[\d,]*$/.test(cells[5])) {
-    throw new Error("위택스 제출 목록 구조가 달라졌습니다. 제출하지 않습니다.");
-  }
+  if (cells.length !== 6 || cells[0] !== "1") throw new Error("위택스 제출 목록 구조가 달라졌습니다. 제출하지 않습니다.");
+  const why = unreadable(cells);
+  if (why) throw new Error(`${why} 신고 파일과 견줄 수 없어 제출하지 않습니다. 위택스 화면에서 확인하고 직접 신고하세요.`);
   return [{ jurisdiction: cells[1], name: cells[2], year: cells[3], due_date: cells[4], payable: Number(cells[5].replaceAll(",", "")) }];
+}
+
+// 목록의 칸을 읽지 못한 까닭. 다 읽었으면 빈 문자열.
+function unreadable([, , name, year, due, amount]) {
+  if (/^([-−–△▲]\s*\d[\d,]*|\(\s*\d[\d,]*\s*\))\s*원?$/.test(amount)) {
+    return `납부예정금액이 음수(환급)로 나옵니다(화면 「${amount}」). 이 프로그램은 환급 신고를 다루지 않습니다.`;
+  }
+  const bad = [["성명", name, /./], ["귀속연도", year, /^\d{4}$/], ["납기일", due, /^\d{4}-\d{2}-\d{2}$/],
+    ["납부예정금액", amount, /^\d[\d,]*$/]].filter(([, shown, form]) => !form.test(shown));
+  return bad.map(([what, shown]) => /^[-−–\s]*$/.test(shown) ? `「${what}」 칸이 비어 있습니다.` :
+    `「${what}」 칸의 글을 읽지 못했습니다(화면 「${shown}」).`).join(" ");
 }
 
 export function assertPending(state, { sha256, marker, rows, pathname }) {

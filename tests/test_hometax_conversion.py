@@ -17,7 +17,7 @@ def test_tax_names_and_aliases():
 
 def test_file_must_match_the_chosen_tax(tmp_path):
     gift = tmp_path / "증여.01"
-    gift.write_bytes(header("G101500"))
+    gift.write_bytes(header("G101500", "01"))  # 증여세는 이 자리가 상세코드다(01 정기, 03 기한후는 받지 않는다)
     check_file("증여세", gift)
     with pytest.raises(RuntimeError, match="양도소득세 신고 파일이 아닙니다"):
         check_file("양도소득세", gift)

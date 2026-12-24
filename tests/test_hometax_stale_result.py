@@ -98,11 +98,11 @@ def test_a_normal_filing_reaches_its_own_row(run, tax):
 @pytest.mark.parametrize("tax, file, row", [
     ("양도소득세", {"detail": "02", "tax_base": 0, "period": "202512"}, {"type": "수정신고", "base": "0", "period": "2025년12월"}),
     ("양도소득세", {"kind": "01"}, {"kind": "확정", "form": "양도소득세 확정신고서"}),
-    ("증여세", {"detail": "03"}, {"type": "기한후신고", "name": "가*갑"}),
+    ("증여세", {"detail": "02"}, {"type": "수정신고", "name": "가*갑"}),
     ("상속세", {"heir_rrn": "8002021000013"}, {"name": "가상상속 외 2명", "id": "800202-*******"}),
 ])
 def test_other_normal_filings_are_not_blocked(run, tax, file, row):
-    """수정·기한후·확정, 0원, 가려진 이름(앞자리는 보임), 공동상속."""
+    """수정·확정, 0원, 가려진 이름(앞자리는 보임), 공동상속."""
     [found] = run(tax, file, rows=[mine(tax, **row)])
     assert found.listed == 1 and saved_pair()
 
