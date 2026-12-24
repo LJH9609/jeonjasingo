@@ -42,8 +42,8 @@ def needs_check(output: str) -> bool:
 def ask_release(parent, title: str, site: str, command: list[str]) -> str | None:
     """사용자에게 물어 「예」일 때만 command(release)를 돌린다. 결과 문구(실패면 사유), 「아니요」면 None."""
     answer = QMessageBox.question(
-        parent, title,
-        f"이 신고 파일은 제출 단계에서 멈춰 제출 여부를 모릅니다.\n\n"
+        parent, f"{title} — 확인 필요 풀기",
+        f"신고 파일: {Path(command[-1]).name}\n\n이 신고 파일은 제출 단계에서 멈춰 제출 여부를 모릅니다.\n\n"
         f"{site} 신고내역에서 이 신고가 접수되지 않은 것을 직접 확인했습니까?\n"
         "「예」를 누르면 「확인 필요」를 풀고 다시 진행할 수 있습니다. 확인하지 않았으면 「아니요」를 누르세요.",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)

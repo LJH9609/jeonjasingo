@@ -261,7 +261,7 @@ class FilingBox(QGroupBox):
 
     def pick(self):
         names, _ = QFileDialog.getOpenFileNames(self, f"칸 {self.number}에 넣을 파일", str(Path.home() / "Desktop"),
-                                                "신고 파일·PDF (*.01 *.Y13 *.y13 *.pdf);;모든 파일 (*)")
+                                                "신고 파일·PDF (*.01 *.03 *.Y13 *.y13 *.pdf);;모든 파일 (*)")
         self.dialog.add_and_report([Path(name) for name in names], self)
 
     def remove_selected(self):

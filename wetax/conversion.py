@@ -32,27 +32,60 @@ NEEDS_CHECK = "NEEDS_CHECK"
 NEEDS_CHECK_PHRASES = ("제출 여부를 모릅니다", "잠금 파일이 남음")
 
 
+STATE_FILES = {"chrome": "chrome-session.json", "ego": "session.json"}
+
+
 def release(filing: Path, root: Path | None = None) -> str:
     """사용자가 위택스 신고내역에서 접수되지 않은 것을 확인한 뒤 고른 경우에만 부른다. 제출 단계에서 멈춘(submitting) 기록과
-    중단된 실행이 남긴 잠금 파일을 푼다. 접수·결과 불명 기록은 풀지 않는다."""
+    중단된 실행이 남긴 잠금 파일을 Chrome·Ego Lite 양쪽에서 푼다. 접수·결과 불명 기록이 한쪽이라도 있으면 풀지 않는다.
+    잠금을 남긴 것이 다른 신고 파일이면 그 신고를 「확인 필요」로 적은 뒤 푼다(그 신고가 제출됐을 수 있다)."""
     import hashlib
-    state_file = (root or work_dir()) / "chrome-session.json"
-    lock = Path(str(state_file) + ".lock")
     sha256 = hashlib.sha256(Path(filing).read_bytes()).hexdigest()
-    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
-    status = state.get("history", {}).get(sha256, {}).get("status")
-    if status not in (None, "submitting"):
+    files = [(root or work_dir()) / name for name in STATE_FILES.values()]
+    states = {file: json.loads(file.read_text(encoding="utf-8")) for file in files if file.exists()}
+    status = {file: state.get("history", {}).get(sha256, {}).get("status") for file, state in states.items()}
+    if any(value not in (None, "submitting") for value in status.values()):
         raise RuntimeError("이 파일은 접수됐거나 결과가 불명확한 기록이 있어 풀지 않습니다. 위택스 신고내역을 확인하세요.")
-    if status is None and not lock.exists():
+    stuck = [file for file, value in status.items() if value == "submitting"]
+    # 멈춘 기록이 있으면 그쪽 잠금만 푼다. 다른 브라우저의 잠금은 지금 도는 작업의 것일 수 있다.
+    locks = [lock for lock in (Path(f"{file}.lock") for file in stuck or files) if lock.exists()]
+    if not stuck and not locks:
         raise RuntimeError("이 파일은 「제출 여부 확인 필요」 상태가 아닙니다. 풀 것이 없습니다.")
-    if status == "submitting":
+    changed = {file: states[file] for file in stuck}
+    for state in changed.values():
         state["history"].pop(sha256)
         state["status"] = ""
-        temporary = state_file.with_name(state_file.name + f".{uuid.uuid4().hex}.tmp")
+    others = []
+    for lock in locks:
+        try:
+            left = json.loads(lock.read_text(encoding="utf-8"))
+            owner, name = left["sha256"], left["filing"]
+        except (ValueError, TypeError, KeyError):
+            continue  # 누구의 것인지 적히지 않은 잠금(로그인 창, 옛 판)
+        file = lock.with_suffix("")
+        state = states.setdefault(file, {})
+        if owner != sha256 and owner not in state.setdefault("history", {}):
+            state["history"][owner] = {"status": "submitting"}
+            changed[file] = state
+            others.append(name)
+    for file, state in changed.items():
+        temporary = file.with_name(file.name + f".{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, state_file)
-    lock.unlink(missing_ok=True)
-    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
+        os.replace(temporary, file)
+    for lock in locks:
+        lock.unlink(missing_ok=True)
+    note = f" 중간에 끊긴 다른 신고({', '.join(others)})는 「확인 필요」로 남겼습니다." if others else ""
+    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다." + note
+
+
+def cut_off(config: dict, output: str) -> str:
+    """브라우저 작업이 까닭도 결과도 남기지 못하고 끊겼으면(강제 종료) 그 안내, 아니면 "". 그 사이 사용자가 냈을 수 있다."""
+    if any(line.startswith(("ERROR ", "RESULT ")) for line in output.splitlines()):
+        return ""
+    if not Path(config["state_file"] + ".lock").exists():
+        return ""
+    return ("브라우저 작업이 중간에 끊겼습니다(잠금 파일이 남음). 제출 여부를 모릅니다. 위택스 신고내역에서 접수됐는지 확인하세요. "
+            "자동 재제출하지 않습니다.")
 
 
 def _cert_name_hint() -> str:
@@ -62,16 +95,6 @@ def _cert_name_hint() -> str:
 
         return wetax_login.load().certificate_name or ""
     except Exception:
-        return ""
-
-
-def _owner(filing: Path) -> str:
-    """신고 파일(.Y13 02 레코드)의 신고인 성명. 제출 단추를 누르기 직전 화면 목록의 성명과 견준다. 못 읽으면 ""."""
-    try:
-        from hometax.batch import taxpayer_name
-
-        return taxpayer_name(filing)
-    except (OSError, ValueError):
         return ""
 
 
@@ -93,7 +116,8 @@ def configuration(action: str, filing: Path | None = None, *, resume_login: bool
         raise ValueError("Ego Lite는 검증 전용입니다. 실제 제출은 Chrome을 사용하세요.")
     config = {
         "action": action, "browser": browser,
-        "state_file": str(base / ("chrome-session.json" if browser == "chrome" else "session.json")),
+        "state_file": str(base / STATE_FILES[browser]),
+        "other_state_file": str(base / STATE_FILES["ego" if browser == "chrome" else "chrome"]),  # 이력만 읽는다
         # 신고 창이 정한 취소 파일(일괄 신고가 하위 명령에 물려줌)이 있으면 그것을 쓴다. 정상 종료 길로 멈춰 되돌림이 돈다.
         "cancel_file": os.environ.get(CANCEL_ENV, "").strip() or str(base / f"cancel-{uuid.uuid4().hex}"),
         "space_name": "yangdoseoksa-wetax", "resume_login": resume_login, "auto_submit": auto_submit,
@@ -106,7 +130,9 @@ def configuration(action: str, filing: Path | None = None, *, resume_login: bool
         if filing is None:
             raise ValueError("신고 파일(.Y13)을 선택하세요.")
         source = check_file(filing)
-        config.update(filing=str(source.path), sha256=source.sha256, owner=_owner(source.path))
+        # owner·payable·year는 runtime.mjs가 위택스 신고 목록과 견준다
+        config.update(filing=str(source.path), sha256=source.sha256, owner=source.owner, payable=source.payable,
+                      year=source.year)
     return config
 
 
@@ -147,6 +173,10 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(line)
             print(line, end="", flush=True)
         result = subprocess.CompletedProcess(command, process.wait())
+        why = cut_off(config, "".join(lines))
+        if why:
+            lines.append(f"ERROR {why}\n")
+            print(lines[-1], end="", flush=True)
         output = "".join(lines)
         has_result = any(line.startswith("RESULT ") for line in output.splitlines())
         if "Control of this task space is with the user" in output:

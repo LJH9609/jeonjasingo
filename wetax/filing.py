@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -11,6 +12,10 @@ class Filing:
     path: Path
     sha256: str
     records: int
+    # 위택스 신고 목록과 견줄 값(양도석사 docs/wetax-y13-layout-20261210.md의 자리). 읽지 못하면 빈 값·None이다
+    owner: str = field(default="", repr=False)  # 02 납세자 성명 23~102
+    year: str = ""  # 02 귀속연도 530~533
+    payable: int | None = None  # 03 합계 줄(줄 구분 1·세율구분 00) 납부할 세액 209~222
 
     def verify_unchanged(self) -> None:
         if hashlib.sha256(self.path.read_bytes()).hexdigest() != self.sha256:
@@ -34,4 +39,10 @@ def check_file(path: Path) -> Filing:
         raise ValueError("확인된 Y13 표본과 기본 레코드 길이가 다릅니다. 규격 확인이 필요합니다.")
     if any(row[:9] != b"03C116300" or len(row) != 250 for row in rows[2:]):
         raise ValueError("확인된 Y13 세율별 레코드 구조가 아닙니다. 여러 납세자 파일은 지원하지 않습니다.")
-    return Filing(path, hashlib.sha256(raw).hexdigest(), len(rows))
+    year = rows[1][529:533].decode("cp949", "replace")
+    totals = [row[208:222].decode("cp949", "replace") for row in rows[2:] if row[9:10] == b"1" and row[11:13] == b"00"]
+    readable = len(totals) == 1 and re.fullmatch(r"-?[0-9]+", totals[0])
+    return Filing(path, hashlib.sha256(raw).hexdigest(), len(rows),
+                  owner=rows[1][22:102].decode("cp949", "replace").strip(),
+                  year=year if re.fullmatch(r"[0-9]{4}", year) else "",
+                  payable=int(totals[0]) if readable else None)

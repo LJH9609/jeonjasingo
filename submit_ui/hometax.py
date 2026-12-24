@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 import runtime_env
 from hometax import credentials as hometax_credentials
+from hometax.batch import late_filing_reason
 
 from . import stopping, vault_ui
 
@@ -173,7 +174,7 @@ class HometaxDialog(QDialog):
 
     def browse(self):
         start = str(Path.home() / "Desktop")
-        name, _ = QFileDialog.getOpenFileName(self, "신고 파일 선택", start, "신고 파일 (*.01);;모든 파일 (*)")
+        name, _ = QFileDialog.getOpenFileName(self, "신고 파일 선택", start, "신고 파일 (*.01 *.03);;모든 파일 (*)")
         if name:
             self.path.setText(name)
 
@@ -290,6 +291,10 @@ class HometaxDialog(QDialog):
         filing = self.filing()
         if filing is None:
             QMessageBox.information(self, "홈택스 신고", "신고 파일을 선택하세요.")
+            return
+        late = late_filing_reason(filing)  # 기한후신고 파일은 고를 수는 있게 두고 까닭을 알린다
+        if late:
+            QMessageBox.warning(self, "홈택스 신고", late)
             return
         if not environment_ready(self, "홈택스 신고"):
             return

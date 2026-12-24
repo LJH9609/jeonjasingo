@@ -183,3 +183,17 @@ def test_run_leaves_the_submit_button_to_the_user_unless_auto_submit(tmp_path):
     )) + b"\r\n")
     assert configuration("run", source, root=tmp_path)["auto_submit"] is False
     assert configuration("run", source, root=tmp_path, auto_submit=True)["auto_submit"] is True
+
+
+@pytest.mark.parametrize("output", [
+    "STEP 서식검증\nERROR 검증 결과를 확인하는 동안 제출이 있었습니다. 제출 단계에서 멈춰 제출 여부를 모릅니다.\n",  # 안내 전에 사용자가 제출
+    "STEP 서식검증\n",  # 까닭 없이 끊기고 잠금 파일이 남음
+])
+def test_needs_check_before_the_submit_step_is_not_shown_as_a_plain_stop(window, tmp_path, output):
+    state_file = tmp_path / "session.json"
+    (tmp_path / "session.json.lock").write_text("")
+    window.config = {"browser": "ego", "state_file": str(state_file)}
+    window.output = output
+    window.process_finished(1, None)
+    assert "접수 여부를 확인" in window.summary.text()
+    assert "제출 여부를 모릅니다" in window.log.toPlainText()

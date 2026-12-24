@@ -36,6 +36,7 @@ from submit_guard import certificate
 
 from . import checkpoint, credentials, login as login_module, popups, received, runlog
 from .amounts import file_amounts, installment
+from .batch import late_filing_reason
 from .browser import MAIN_URL, hometax_page
 from .login import login
 from .receipt_name import rename_hint, rename_outputs
@@ -63,11 +64,14 @@ def tax_name(value: str) -> str:
 def check_file(tax: str, filing: Path) -> None:
     """신고 파일의 서식코드가 고른 세목과 다르면 올리기 전에 멈춘다."""
     if filing.suffix.lower() != ".01":
-        raise RuntimeError("홈택스 신고 파일(.01)을 선택하세요. 위택스 Y13 파일은 홈택스로 보내지 않습니다.")
+        raise RuntimeError(late_filing_reason(filing)
+                           or "홈택스 신고 파일(.01)을 선택하세요. 위택스 Y13 파일은 홈택스로 보내지 않습니다.")
     prefix = TAXES[tax][1]
     form = filing.read_bytes()[2:9].decode("ascii", "replace")
     if prefix and not form.startswith(prefix):
         raise RuntimeError(f"{filing.name}은 {tax} 신고 파일이 아닙니다(서식코드 {form}).")
+    if late := late_filing_reason(filing):  # 이름만 .01인 기한후신고 파일
+        raise RuntimeError(late)
 
 
 def transfer_kind(filing: Path) -> str:

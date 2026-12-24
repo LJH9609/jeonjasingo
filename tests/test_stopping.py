@@ -122,6 +122,50 @@ def test_wetax_release_clears_a_stuck_record_and_lock_but_never_an_accepted_one(
         wetax_conversion.release(_other(tmp_path), tmp_path)
 
 
+def test_wetax_release_also_clears_the_ego_validation_record(tmp_path):
+    """Ego Lite 검증도 「확인 필요」를 남길 수 있다. 한쪽에 접수 기록이 있으면 어느 쪽도 풀지 않는다."""
+    filing = tmp_path / "가상.Y13"
+    filing.write_bytes(b"x")
+    sha = hashlib.sha256(b"x").hexdigest()
+    ego, chrome = tmp_path / "session.json", tmp_path / "chrome-session.json"
+    stuck = json.dumps({"status": "submitting", "history": {sha: {"status": "submitting"}}})
+    ego.write_text(stuck, encoding="utf-8")
+    (tmp_path / "session.json.lock").write_text("")
+    wetax_conversion.release(filing, tmp_path)
+    assert sha not in json.loads(ego.read_text(encoding="utf-8"))["history"] and not (tmp_path / "session.json.lock").exists()
+    ego.write_text(stuck, encoding="utf-8")
+    chrome.write_text(json.dumps({"history": {sha: {"status": "submitted"}}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="풀지 않습니다"):
+        wetax_conversion.release(filing, tmp_path)
+    assert ego.read_text(encoding="utf-8") == stuck
+
+
+def test_wetax_release_keeps_the_mark_of_the_other_filing_that_left_the_lock(tmp_path):
+    """강제로 끊긴 A의 잠금을 B를 진행하다가 풀어도, A는 「확인 필요」로 남아 다음에 막힌다."""
+    filing, cut = tmp_path / "가상.Y13", "a" * 64
+    filing.write_bytes(b"x")
+    state_file, lock = tmp_path / "chrome-session.json", tmp_path / "chrome-session.json.lock"
+    lock.write_text(json.dumps({"sha256": cut, "filing": "끊긴.Y13"}), encoding="utf-8")
+    message = wetax_conversion.release(filing, tmp_path)
+    history = json.loads(state_file.read_text(encoding="utf-8"))["history"]
+    assert history[cut]["status"] == "submitting" and list(history) == [cut] and not lock.exists()
+    assert "끊긴.Y13" in message
+    state_file.write_text(json.dumps({"history": {cut: {"status": "submitted"}}}), encoding="utf-8")
+    lock.write_text(json.dumps({"sha256": cut, "filing": "끊긴.Y13"}), encoding="utf-8")
+    wetax_conversion.release(filing, tmp_path)
+    assert json.loads(state_file.read_text(encoding="utf-8"))["history"][cut]["status"] == "submitted"  # 접수 기록은 그대로
+    lock.write_text("깨진 글", encoding="utf-8")
+    wetax_conversion.release(filing, tmp_path)
+    assert not lock.exists()
+
+
+def test_release_question_names_the_filing_and_the_step(app, monkeypatch):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: asked.append(args) or QMessageBox.StandardButton.No)
+    assert stopping.ask_release(None, "위택스 신고", "위택스", ["py", "-m", "wetax.conversion", "release", "C:/가상/가상인.Y13"]) is None
+    assert "확인 필요 풀기" in asked[0][1] and "가상인.Y13" in asked[0][2] and asked[0][-1] == QMessageBox.StandardButton.No
+
+
 def _other(tmp_path):
     other = tmp_path / "다른.Y13"
     other.write_bytes(b"y")
