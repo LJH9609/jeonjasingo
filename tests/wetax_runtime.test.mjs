@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { validationRows, assertPending, assertNotSubmitted, classifyResult, compareOwner, COMPARE_STEP, VALIDATION_PATH, RESULT_PATH } from "../wetax/workflow.mjs";
+import { validationRows, assertPending, assertNotSubmitted, classifyResult, compareFiling, compareOwner, COMPARE_STEP, VALIDATION_PATH, RESULT_PATH } from "../wetax/workflow.mjs";
 import { run } from "../wetax/runtime.mjs";
 
 const valid = () => ({title:"신고서식 검증이 완료되었습니다.", submitVisible:true, errorVisible:false,
@@ -61,6 +61,7 @@ async function fixture(t, options={}) {
   await writeFile(filing,raw);
   const config={action:"prepare",filing,sha256:createHash("sha256").update(raw).digest("hex"),
     state_file:join(dir,"state.json"),cancel_file:join(dir,"cancel"),space_name:"unit-test",
+    owner:"가상인",payable:1000,year:"2026",settle_ms:3,settle_poll_ms:1,  // 신고 파일에서 읽은 값과 화면이 그대로인지 볼 시간
     // 아래 예전 시험은 프로그램이 제출 단추를 누르는 명시적 선택(auto_submit)을 본다. 기본(사용자 제출)은 user 시험이 본다.
     auto_submit:options.auto_submit ?? true, user_submit_wait_ms:options.wait_ms ?? 50, user_submit_poll_ms:1};
   const calls=[];
@@ -300,6 +301,18 @@ test("확인 창이 떠 있으면(사용자가 누르는 중) 시간이 지나�
   assert(lines.some(m=>m.includes("제출 여부를 모릅니다")));
 });
 
+test("확인 창이 떠 있을 때 목록이 달라지면 알리기만 하고 화면을 옮기지 않는다",async t=>{
+  const {config,calls}=await fixture(t,{auto_submit:false,onPoll:async(c,screen)=>{screen.rows=[];}});
+  const page=(await globalThis.taskSpace()).page();
+  page.info=async()=>({dialog:{type:"confirm",message:"제출하시겠습니까?"}});
+  const lines=[];
+  await run({...config,action:"run"},m=>lines.push(m));
+  assert.equal(lines.filter(m=>m.startsWith("대조 제출 목록")).length,1);
+  assert.equal(calls.filter(c=>c[0]==="goto" && c[1].endsWith("B070301M10.do")).length,1);
+  assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("제출 여부를 모릅니다")));
+  assert.equal(JSON.parse(await readFile(config.state_file,"utf8")).history[config.sha256].status,"submitting");
+});
+
 test("제출 단계에서 멈춘 파일은 다시 실행하면 「확인 필요」로 알리고 브라우저에 쓰지 않는다",async t=>{
   const {config,calls}=await fixture(t,{auto_submit:false,moveFails:true});
   await run({...config,action:"run"});
@@ -343,7 +356,7 @@ test("신고인 대조: 같음·다름·확인 못 함을 가르고, 못 읽은 
   for (const [owner,screen] of [["","가상인"],[undefined,"가상인"],["가상인",""],["가상인","-"],["가상인","가*인"]]) {
     const unknown=compareOwner(owner,screen);
     assert(unknown.line.includes("확인 못 함") && !unknown.line.includes("같음"), `${owner}/${screen}`);
-    assert.equal(unknown.stop,"");
+    assert(unknown.stop.includes("확인하지 못했습니다"));  // 확인하지 못해도 멈춘다(2026-12-24)
   }
   assert(compareOwner("가상인","나*인").stop);  // 가려져 있어도 보이는 글자가 다르면 다름
   assert(!COMPARE_STEP.includes("STEP 제출"));  // 신고 창이 그 문구로 제출 뒤 취소를 경고한다
@@ -354,9 +367,10 @@ test("사용자 제출 대기 바로 앞에 신고인 대조를 보인다",async
   const lines=[];
   await run({...config,action:"run",owner:"가상인"},m=>lines.push(m));
   const step=lines.indexOf("STEP 제출 대기(사용자가 직접 제출)");
-  assert(step>=2);
-  assert.equal(lines[step-2],COMPARE_STEP);
-  assert(lines[step-1].startsWith("대조 성명") && lines[step-1].endsWith("같음"));
+  assert(step>=4);
+  assert.equal(lines[step-4],COMPARE_STEP);
+  ["대조 성명","대조 납부예정금액","대조 귀속연도"].forEach((head,i)=>
+    assert(lines[step-3+i].startsWith(head) && lines[step-3+i].endsWith("같음")));
 });
 
 test("신고 파일의 신고인과 위택스 신고 목록의 성명이 다르면 제출 대기로 가지 않고 멈춘다",async t=>{
@@ -375,12 +389,26 @@ test("신고 파일의 신고인과 위택스 신고 목록의 성명이 다르�
   await assert.rejects(access(config.state_file+".lock"));
 });
 
-test("신고인을 모르면(예전 설정) 확인 못 함으로 보이고 그대로 기다린다",async t=>{
-  const {config}=await fixture(t,{auto_submit:false});
-  const lines=[];
-  await run({...config,action:"run"},m=>lines.push(m));
-  assert(lines.some(m=>m.startsWith("대조 성명") && m.includes("확인 못 함")));
-  assert(lines.includes("STEP 제출 대기(사용자가 직접 제출)"));
+test("신고 파일에서 성명·금액·귀속연도를 읽지 못하면 파일을 올리기 전에 멈춘다",async t=>{
+  for (const missing of [{owner:""},{payable:null},{year:""}]) {
+    const {config,calls}=await fixture(t);
+    const lines=[];
+    await run({...config,...missing},m=>lines.push(m));
+    assert(lines.some(m=>m.startsWith("ERROR ") && m.includes("읽지 못해")));
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test("신고 파일과 신고 목록: 성명·납부예정금액·귀속연도가 모두 같아야 멈추지 않는다", () => {
+  const file={owner:"가상인",payable:0,year:"2026"};
+  const row={name:"가상인",payable:0,year:"2026"};
+  assert.equal(compareFiling(file,row).stop,"");
+  assert(compareFiling(file,row).lines.every(line=>line.endsWith("같음")));
+  for (const [change,word] of [[{payable:10},"납부예정금액이 다릅니다"],[{year:"2025"},"귀속연도가 다릅니다"],
+    [{name:"가상타인"},"성명"],[{payable:NaN},"확인하지 못했습니다"]]) {
+    assert(compareFiling(file,{...row,...change}).stop.includes(word));
+  }
+  assert(compareFiling({...file,payable:null},row).stop);  // 못 읽은 금액을 0원과 같다고 보지 않는다
 });
 
 test("신고인 표기: 전각·반각과 영문 대소문자는 같게 보고 ○·＊도 가림표로 본다(홈택스와 같은 규칙)", () => {

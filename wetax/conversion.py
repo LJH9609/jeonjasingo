@@ -65,16 +65,6 @@ def _cert_name_hint() -> str:
         return ""
 
 
-def _owner(filing: Path) -> str:
-    """신고 파일(.Y13 02 레코드)의 신고인 성명. 제출 단추를 누르기 직전 화면 목록의 성명과 견준다. 못 읽으면 ""."""
-    try:
-        from hometax.batch import taxpayer_name
-
-        return taxpayer_name(filing)
-    except (OSError, ValueError):
-        return ""
-
-
 def work_dir() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "yangdoseoksa" / "wetax"
 
@@ -106,7 +96,9 @@ def configuration(action: str, filing: Path | None = None, *, resume_login: bool
         if filing is None:
             raise ValueError("신고 파일(.Y13)을 선택하세요.")
         source = check_file(filing)
-        config.update(filing=str(source.path), sha256=source.sha256, owner=_owner(source.path))
+        # owner·payable·year는 runtime.mjs가 위택스 신고 목록과 견준다
+        config.update(filing=str(source.path), sha256=source.sha256, owner=source.owner, payable=source.payable,
+                      year=source.year)
     return config
 
 

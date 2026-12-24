@@ -44,9 +44,9 @@ export function classifyResult(pathname, body, rows = []) {
   return "submission_unknown";
 }
 
-// 제출 단추를 누르기 직전에 신고 파일의 신고인과 위택스 신고 목록의 성명을 견준다(2026-12-23 사용자 승인,
-// hometax.conversion.compare_with_file과 같은 규칙). 지방소득세 양도소득분은 양도소득세와 같이 성명이 다르면 멈춘다.
-// 띄어쓰기는 무시한다. 파일이나 화면에서 성명을 못 읽었거나 화면 성명이 「*」로 가려져 있으면 「같음」으로 보이지 않는다.
+// 신고 파일과 위택스 신고 목록의 한 줄을 견준다. 검증만 하기·사용자 제출·자동 제출이 모두 쓴다. 성명·납부예정금액·귀속연도
+// 가운데 하나라도 다르거나 읽지 못하면 멈춘다(2026-12-24, 그 전에는 사용자 제출에서 성명이 다를 때만 멈췄다). 목록에는
+// 주민등록번호 칸이 없어, 성명이 가려져 있으면 사람을 가를 근거가 없다.
 export const COMPARE_STEP = "STEP 파일·화면 대조";  // 「STEP 제출」 문구를 넣지 않는다(신고 창이 그 문구로 제출 뒤 취소를 경고한다)
 const MASKS = "*○〇◯●";  // 화면이 성명 일부를 가릴 때 쓰는 글자(전각 ＊는 NFKC로 *가 된다)
 const plainName = name => String(name ?? "").normalize("NFKC").toLowerCase().replace(/\s/g, "");
@@ -67,9 +67,31 @@ export function compareOwner(owner, screenName) {
     verdict === "다름" ? "★ 다름 ★ 제출 단추를 누르기 전에 확인하세요" :
     `확인 못 함(${reason}). Chrome 화면에서 직접 확인하세요`;
   const line = `대조 성명: 파일 「${file.length ? String(owner).trim() : "못 읽음"}」 / 화면 「${String(screenName ?? "").trim() || "못 읽음"}」 → ${shown}`;
-  const stop = verdict !== "다름" ? "" :
-    `신고 파일의 신고인(${String(owner).trim()})과 위택스 신고 목록의 성명(${String(screenName).trim()})이 다릅니다. 제출하지 않고 멈췄습니다. ` +
-    "Chrome 화면에 다른 신고의 목록이 떠 있을 수 있으니 「제출」을 누르지 말고, 신고 파일을 확인한 뒤 다시 진행하세요. " +
-    "홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요.";
-  return { verdict, line, stop };
+  const why = verdict === "같음" ? "" : verdict === "다름" ?
+    `신고 파일의 신고인(${String(owner).trim()})과 위택스 신고 목록의 성명(${String(screenName).trim()})이 다릅니다.` :
+    `신고 파일과 위택스 신고 목록의 성명이 같은지 확인하지 못했습니다(${reason}).`;
+  return { verdict, line, why, stop: why && `${why} ${STOPPED}` };
+}
+
+const STOPPED = "제출하지 않고 멈췄습니다. " +
+  "위택스 화면에 다른 신고의 목록이 떠 있을 수 있으니 「제출」을 누르지 말고, 신고 파일을 확인한 뒤 다시 진행하세요. " +
+  "홈택스 신고가 이미 접수됐으면 다시 하지 말고 위택스만 다시 진행하세요.";
+
+// file은 wetax.conversion.configuration이 .Y13에서 읽은 owner·payable(03 합계 줄 납부할 세액)·year(02 귀속연도)다.
+export function compareFiling(file, row) {
+  const name = compareOwner(file.owner, row.name);
+  const lines = [name.line];
+  const whys = [name.why];
+  const value = (what, subject, mine, shown) => {
+    const verdict = !mine || !shown ? "확인 못 함" : mine === shown ? "같음" : "다름";
+    const text = verdict === "다름" ? "★ 다름 ★ 제출 단추를 누르기 전에 확인하세요" : verdict;
+    lines.push(`대조 ${what}: 파일 ${mine || "못 읽음"} / 화면 ${shown || "못 읽음"} → ${text}`);
+    if (verdict === "다름") whys.push(`${subject} 다릅니다(신고 파일 ${mine}, 화면 ${shown}).`);
+    if (verdict === "확인 못 함") whys.push(`${subject} 같은지 확인하지 못했습니다.`);
+  };
+  const won = amount => Number.isSafeInteger(amount) ? `${amount.toLocaleString("en-US")}원` : "";
+  value("납부예정금액", "납부예정금액이", won(file.payable), won(row.payable));
+  value("귀속연도", "귀속연도가", file.year ? `${file.year}년` : "", row.year ? `${row.year}년` : "");
+  const found = whys.filter(Boolean);
+  return { lines, stop: found.length ? [...found, STOPPED].join(" ") : "" };
 }

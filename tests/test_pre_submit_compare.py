@@ -205,6 +205,7 @@ def test_wetax_configuration_carries_the_filing_owner_for_the_comparison(tmp_pat
 
     config = configuration("run", FIXTURES / "one_house_high.Y13", root=tmp_path)
     assert config["owner"] == EXPECTED["y13_name"]
+    assert (config["payable"], config["year"]) == (794_350, "2026")
 
 
 # ---- 성명 표기: 전각·반각, 영문 대소문자는 같은 것으로 보고, ○·＊도 가림표로 본다(2026-12-23 PR 13 검토) ----

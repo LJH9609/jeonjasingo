@@ -99,6 +99,14 @@ export class ChromePage {
     this.dialog = null;
     this._dialogHandler = null;
     this.submitApproved = false;  // 사용자가 확인 창에서 「예」를 누른 동안만 참(approveSubmit)
+    this.waiting = new Set();  // 위택스 화면이 보내고 아직 답을 받지 못한 요청(xhr·fetch)
+    page.on("request", request => {
+      const host = new URL(request.url()).hostname;
+      if (["xhr", "fetch"].includes(request.resourceType()) && /(^|\.)wetax\.go\.kr$/.test(host)) this.waiting.add(request);
+    });
+    page.on("requestfinished", request => this.waiting.delete(request));
+    page.on("requestfailed", request => this.waiting.delete(request));
+    page.on("framenavigated", frame => { if (!frame.parentFrame()) this.waiting.clear(); });  // 떠난 화면의 요청
     page.on("dialog", dialog => {
       if (this._dialogHandler) {
         this._dialogHandler(dialog);
@@ -145,6 +153,8 @@ export class ChromePage {
       return this.dialog ? { dialog: { type: this.dialog.type(), message: this.dialog.message() } } : {};
     } finally { this.raw.off("dialog", heard); }
   }
+  // 주소는 경로만 준다(인수에는 개인정보가 있을 수 있다).
+  pendingRequests() { return [...this.waiting].map(request => new URL(request.url()).pathname); }
   async info() { return { dialog: this.dialog ? { type: this.dialog.type(), message: this.dialog.message() } : null }; }
   async acceptDialog() {
     if (!this.dialog) return false;

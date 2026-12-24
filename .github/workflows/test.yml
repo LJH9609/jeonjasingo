@@ -73,4 +73,4 @@ jobs:
       - name: wetax 의존성 설치(playwright-core, 브라우저 내려받기 없음)
         run: npm ci --prefix wetax
       - name: node --test
-        run: node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs
+        run: node --test tests/wetax_runtime.test.mjs tests/wetax_chrome.test.mjs tests/wetax_stale_result.test.mjs
