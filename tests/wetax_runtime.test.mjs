@@ -513,3 +513,10 @@ test("브라우저 오류 글은 그대로 내지 않고 우리말 까닭으로 
   await run(config,m=>lines.push(m));
   assert.match(lines.at(-1),/^ERROR 위택스 화면을 읽거나 조작하지 못했습니다\(page.waitForURL: Timeout 30000ms exceeded\.\)\. /);
 });
+
+test("도는 동안 잠금 파일에 어느 신고인지 남긴다", async t => {
+  let lock;
+  const {config}=await fixture(t,{onSubmitClick:async c=>{lock=JSON.parse(await readFile(c.state_file+".lock","utf8"));}});
+  await run({...config,action:"run"},()=>{});
+  assert.deepEqual(lock,{sha256:config.sha256,filing:"가상.Y13"});
+});

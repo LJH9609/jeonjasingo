@@ -64,6 +64,7 @@ const READ_VIEW = () => {
 async function view(page) { return page.evaluate(READ_VIEW); }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const RESULT_TITLE = /완료|오류/;
+const WATCHED = { own: [new URL(UPLOAD_URL).pathname, VALIDATION_PATH], list: VALIDATION_PATH, result: RESULT_PATH };
 
 // 화면이 넘어가는 순간에 읽으면 나는 오류. 창이 닫힌 것과 다르다.
 const MOVING = /context was destroyed|Cannot find context|navigat|interrupted|ERR_ABORTED|detached/i;
@@ -245,21 +246,27 @@ function requireSameFiling(config, row, emit, show, elsewhere = "") {
 
 // 제출 단계 바로 앞: 화면이 검증한 목록 그대로이고 신고 파일과 같은지 다시 본다. shown은 그때 읽은 화면이다.
 async function requireCurrentList(page, config, state, emit, show) {
-  const current = await view(page);
+  // 이 틈에 확인 창이 떠 있어도 취소와 시한이 듣게 기다린다
+  const read = await bounded(page, config, () => view(page), Date.now() + (config.settle_wait_ms ?? 60000));
+  if (!read) throw new Stopped("창이 떠 있거나 화면이 답하지 않아 신고 목록을 다시 확인하지 못했습니다.");
+  const current = read.value;
   const rows = validationRows(current);
   assertPending(state, {...current, rows, sha256: await fileHash(config)});
   requireSameFiling(config, rows[0], emit, show, current.elsewhere);
   return { rows, elsewhere: current.elsewhere, shown: JSON.stringify({ ...current, elsewhere: "" }) };
 }
 
-// 「제출 대기」 안내가 나오기 전에 사용자가 냈을 때: 누른 순간의 목록이 신고 파일과 같고 검증 요청이 다 끝나 있었으면 그 목록을 주어
+// 「제출 대기」 안내가 나오기 전에 사용자가 냈을 때: 「확인」을 받은 누름의 목록이 신고 파일과 같고 검증 요청이 다 끝나 있었으면 그 목록을 주어
 // 결과 화면까지 이어 읽게 한다. 아니면 앞 검증의 결과를 냈을 수도 있으므로 멈춘다.
 function submittedEarly(page, config, emit) {
-  const press = page.firstPress?.();
-  if (!page.submitted?.() || !press?.view) return null;
-  const rows = validationRows(press.view);
-  requireSameFiling(config, rows[0], emit, true, press.view.elsewhere);
-  if (press.waiting) throw new Stopped("위택스 검증이 끝나기 전에 제출이 있어, 낸 목록이 방금 올린 파일의 것인지 확인하지 못했습니다.", { unsure: true });
+  const presses = page.submittedPresses?.() ?? [];
+  if (!page.submitted?.() || !presses.length || !presses.every(press => press.view)) return null;
+  let rows;
+  for (const press of presses) {
+    rows = validationRows(press.view);
+    requireSameFiling(config, rows[0], emit, true, press.view.elsewhere);
+  }
+  if (presses.some(press => press.waiting)) throw new Stopped("위택스 검증이 끝나기 전에 제출이 있어, 낸 목록이 방금 올린 파일의 것인지 확인하지 못했습니다.", { unsure: true });
   return rows;
 }
 async function dismissKeyboardNotice(page, config) {
@@ -358,6 +365,8 @@ export async function run(config, emit = message => console.log(message), driver
     if (!["open", "prepare", "run", "submit"].includes(config.action)) throw new Error("지원하지 않는 위택스 작업입니다.");
     await fs.mkdir(path.dirname(config.state_file), { recursive: true });
     lock = await fs.open(config.state_file + ".lock", "wx");
+    // 강제로 끊겨 잠금만 남으면 어느 신고였는지 안다(conversion.release)
+    if (config.filing) await lock.writeFile(JSON.stringify({ sha256: config.sha256, filing: path.basename(config.filing) }));
     state = await load(config.state_file);
     if (config.action !== "open") {
       await fileHash(config);
@@ -411,12 +420,12 @@ export async function run(config, emit = message => console.log(message), driver
       before = shownResult(await view(page));
       await page.evaluate(value => { document.documentElement.dataset.yangdoseoksaUpload = value; }, upload);
       emit("STEP 서식검증");
-      await page.watchSubmit?.("#btnSend", READ_VIEW, { own: [new URL(UPLOAD_URL).pathname, VALIDATION_PATH], result: RESULT_PATH });
+      await page.watchSubmit?.("#btnSend", READ_VIEW, WATCHED);
       opened = true;
       await page.click('text="다음"');
       await page.waitForURL("**" + VALIDATION_PATH, { timeout: 30000 });
     } else {
-      await page.watchSubmit?.("#btnSend", READ_VIEW, { own: [new URL(UPLOAD_URL).pathname, VALIDATION_PATH], result: RESULT_PATH });
+      await page.watchSubmit?.("#btnSend", READ_VIEW, WATCHED);
       opened = true;
     }
     let rows, elsewhere, early = false;
@@ -432,7 +441,10 @@ export async function run(config, emit = message => console.log(message), driver
         }
         requireSameFiling(config, rows[0], emit, config.action === "prepare", result.elsewhere);
         const marker = crypto.randomUUID();
-        await page.evaluate(value => { document.documentElement.dataset.yangdoseoksaValidation = value; }, marker);
+        const mark = () => page.evaluate(value => { document.documentElement.dataset.yangdoseoksaValidation = value; }, marker);
+        if (!(await bounded(page, config, mark, Date.now() + (config.settle_wait_ms ?? 60000)))) {
+          throw new Stopped("창이 떠 있거나 화면이 답하지 않아 검증한 화면을 표시하지 못했습니다.");
+        }
         if (config.action === "prepare") requireNoSigns(page);
         Object.assign(state, {status: "validated", sha256: config.sha256, marker, rows, filing: config.filing});
         await save(config.state_file, state);

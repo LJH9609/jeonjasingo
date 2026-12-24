@@ -17,7 +17,9 @@ export const row = (changes = {}) => {
 };
 
 const HEAD = '<!doctype html><html lang="ko"><meta charset="utf-8"><body><a href="#">로그아웃</a>';
-const uploadPage = config => `${HEAD}<input type="file" id="file"><a href="#" onclick="location.href='${VALIDATION_PATH}'">다음</a>
+// via를 주면 「다음」이 그 주소로 POST한 뒤 검증 화면으로 간다(실제 위택스가 그러는지는 모른다).
+const uploadPage = (config, via) => `${HEAD}<input type="file" id="file"><form id="next" method="post" action="${via}"></form>
+<a href="#" onclick="${via ? "document.getElementById('next').submit()" : `location.href='${VALIDATION_PATH}'`}">다음</a>
 <script>if (${!!config.leftover}) fetch('/answer?ms=60000');</script></body></html>`;
 // 결과 화면. after(밀리초) 뒤에 그린다. who를 주면 낸 것 대신 그 글이 나오고, silent면 완료 글이 끝내 나오지 않는다.
 const resultPage = (sent, { after = 0, who = sent, silent = false } = {}) => `${HEAD}<div id="out">처리 결과</div><script>
@@ -58,7 +60,7 @@ export async function launch() {
 
 /** 가짜 화면을 붙인 실행 한 벌. screen은 validationPage의 config(또는 몇 번째로 연 화면인지 받아 config를 주는 함수, script는
  *  화면에서 돌 스크립트), hooks.approve는 사용자 확인 창을 대신한다. */
-export async function setup(t, browser, dir, screen, { approve = async () => true, result = {}, ...changes } = {}) {
+export async function setup(t, browser, dir, screen, { approve = async () => true, result = {}, via = "", ...changes } = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const received = [];
@@ -66,7 +68,7 @@ export async function setup(t, browser, dir, screen, { approve = async () => tru
   const screenConfig = () => typeof screen === "function" ? screen(++opened) : screen;
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
-    const html = { [new URL(UPLOAD_URL).pathname]: () => uploadPage(typeof screen === "function" ? {} : screen),
+    const html = { [new URL(UPLOAD_URL).pathname]: () => uploadPage(typeof screen === "function" ? {} : screen, via),
       [RESULT_PATH]: () => resultPage(received.at(-1) ?? "", result), [VALIDATION_PATH]: () => validationPage(screenConfig()) }[url.pathname]?.();
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === "/answer") {
@@ -75,7 +77,11 @@ export async function setup(t, browser, dir, screen, { approve = async () => tru
     }
     if (url.pathname === "/sent") {
       received.push(url.searchParams.get("who"));
-      return route.fulfill({ body: "{}" });
+      // stay면 화면을 바꾸지 않는 답을 준다
+      return route.fulfill(url.searchParams.has("stay") ? { status: 204 } : { body: "{}" });
+    }
+    if (via && url.pathname === via) {
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<script>location.replace('${VALIDATION_PATH}')</script>` });
     }
     return html ? route.fulfill({ contentType: "text/html; charset=utf-8", body: html }) : route.abort();
   });

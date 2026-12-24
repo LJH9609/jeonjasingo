@@ -184,3 +184,69 @@ test("목록의 것인지 정할 수 없는 건수는 자동 제출의 사용자
   assert.equal(say, "미제출");
   assert(fake.asked[0].some(text => text.includes("총 3건")));
 });
+
+// ---- 「다음」이 다른 주소를 거쳐 가도 제출로 보지 않는다. 검증 화면에 온 뒤의 요청은 그대로 제출로 본다(재확인 F12) ----
+const VIA = { via: "/etr/lit/b0703/verify.do" };
+const submitAfterNotice = async f => { await line(f, "STEP 제출 대기"); await press(f.raw, "accept"); };
+scene("「다음」이 다른 주소로 POST한 뒤 검증 화면으로 가도 사용자 제출을 끝까지 읽는다", "paint(OUR);", { ...USER, ...VIA }, submitAfterNotice, OK);
+scene("「다음」이 다른 주소를 거쳐도 자동 제출이 끝까지 간다", "paint(OUR);", { ...AUTO, ...VIA }, null, OK);
+scene("「다음」이 다른 주소를 거쳐도 「검증만」이 끝난다", "paint(OUR);", VIA, null, [0, "검증됨"]);
+for (const [name, changes] of [["", {}], ["(다른 주소를 거쳐 온 뒤)", VIA]]) {
+  scene(`검증 화면에서 묻지 않고 다른 주소로 보낸 요청은 화면이 그대로여도 제출로 본다${name}`,
+    `paint(OUR); document.body.insertAdjacentHTML('beforeend', '<form id="other" method="post" action="/sent?stay=1&who=OUR"></form>');`,
+    { ...USER, ...changes }, async f => { await line(f, "STEP 제출 대기"); await f.raw.evaluate(() => document.querySelector("#other").submit()); }, CHECK1);
+}
+
+// ---- 제출과 상관없는 확인 창(로그인 연장)은 제출한 것으로 보지 않는다(F3·F6) ----
+const extend = async raw => {
+  const dialog = raw.waitForEvent("dialog");
+  await raw.evaluate(() => { setTimeout(() => confirm("로그인 시간을 연장하시겠습니까?"), 0); });
+  await (await dialog).accept();
+};
+scene("검증을 확인하는 동안 로그인 연장 창에 「확인」을 눌러도 이어서 제출한다(F3)", "paint(OUR);", { ...USER, settle_ms: 1000 },
+  async f => { await shown(f); await extend(f.raw); await submitAfterNotice(f); }, OK);
+scene("로그인 연장 창에 「확인」을 누른 뒤 목록이 바뀌어도 누르지 말라고 알린다(F6)", "paint(OUR);", USER,
+  async f => { await line(f, "STEP 제출 대기"); await extend(f.raw); await EVENTS["목록이 바뀜"](f.raw); }, CHECK0,
+  end => assert(end.fake.lines.some(text => /^대조 제출 목록: .*다름.*누르지 마세요/.test(text))));
+scene("「제출」을 누른 뒤 뜬 창은 글이 달라도 제출로 본다",
+  "paint(OUR); window.press = () => { if (confirm('계속할까요?')) fetch('/sent?who=OUR').then(() => { location.href = '/etr/lit/b0703/B070301M12.do'; }); };",
+  { settle_ms: 1000 }, async f => { await shown(f); await press(f.raw, "accept"); }, CHECK1);
+
+// ---- 안내 전에 여러 번 누르면 「확인」을 받은 때의 목록으로 견준다(C4·C5) ----
+scene("안내 전에 취소한 뒤 바뀐 다른 사람의 목록을 내면 그 성명을 알린다(C4)", "paint(OUR);", { ...USER, settle_ms: 1000 },
+  async f => { await shown(f); await press(f.raw, "dismiss"); await f.raw.evaluate(() => window.paint(OTHER)); await press(f.raw, "accept"); }, CHECK1,
+  end => assert.match(end.text, /가상타인/));
+scene("안내 전에 다른 목록을 취소하고 우리 것을 내면 끝까지 읽는다(C5)", "paint(OTHER);", { ...USER, settle_ms: 1000 },
+  async f => { await shown(f); await press(f.raw, "dismiss"); await f.raw.evaluate(() => window.paint(OUR)); await press(f.raw, "accept"); }, OK);
+
+scene("새 탭에서 검증 화면을 열어 따로 제출하면 「제출하지 않았습니다」라고 하지 않는다(N1)", "paint(OUR);", USER, async f => {
+  await line(f, "STEP 제출 대기");
+  const tab = await f.raw.context().newPage();
+  await tab.goto(f.raw.url());
+  await press(tab, "accept");
+}, CHECK1);
+
+for (const [name, changes] of [["사용자 제출", USER], ["자동 제출", AUTO]]) {
+  test(`대조하는 짧은 틈에 확인 창이 떠 있어도 「취소」가 듣는다(H2): ${name}`, async t => {
+    if (!browser) return t.skip("Chrome 없음");
+    const end = await go(t, "paint(OUR);", changes, async f => {
+      const read = f.page.evaluate.bind(f.page);
+      const opened = new Promise(resolve => {
+        let done = false;
+        f.page.evaluate = async (...args) => {
+          if (!done && f.lines.some(text => text.startsWith("검증 확인"))) {
+            done = true;
+            const dialog = f.raw.waitForEvent("dialog");
+            f.raw.focus("#btnSend").then(() => f.raw.keyboard.press("Enter")).catch(() => {});
+            resolve(await dialog);
+          }
+          return read(...args);
+        };
+      });
+      await opened;  // 답하지 않고 둔다
+      await writeFile(f.config.cancel_file, "");
+    }, 4000);
+    assert.deepEqual([end.received, end.say], CHECK0, end.text);
+    rule(end);
+  });
+}

@@ -37,7 +37,8 @@ STATE_FILES = {"chrome": "chrome-session.json", "ego": "session.json"}
 
 def release(filing: Path, root: Path | None = None) -> str:
     """사용자가 위택스 신고내역에서 접수되지 않은 것을 확인한 뒤 고른 경우에만 부른다. 제출 단계에서 멈춘(submitting) 기록과
-    중단된 실행이 남긴 잠금 파일을 Chrome·Ego Lite 양쪽에서 푼다. 접수·결과 불명 기록이 한쪽이라도 있으면 풀지 않는다."""
+    중단된 실행이 남긴 잠금 파일을 Chrome·Ego Lite 양쪽에서 푼다. 접수·결과 불명 기록이 한쪽이라도 있으면 풀지 않는다.
+    잠금을 남긴 것이 다른 신고 파일이면 그 신고를 「확인 필요」로 적은 뒤 푼다(그 신고가 제출됐을 수 있다)."""
     import hashlib
     sha256 = hashlib.sha256(Path(filing).read_bytes()).hexdigest()
     files = [(root or work_dir()) / name for name in STATE_FILES.values()]
@@ -50,16 +51,31 @@ def release(filing: Path, root: Path | None = None) -> str:
     locks = [lock for lock in (Path(f"{file}.lock") for file in stuck or files) if lock.exists()]
     if not stuck and not locks:
         raise RuntimeError("이 파일은 「제출 여부 확인 필요」 상태가 아닙니다. 풀 것이 없습니다.")
-    for file in stuck:
-        state = states[file]
+    changed = {file: states[file] for file in stuck}
+    for state in changed.values():
         state["history"].pop(sha256)
         state["status"] = ""
+    others = []
+    for lock in locks:
+        try:
+            left = json.loads(lock.read_text(encoding="utf-8"))
+            owner, name = left["sha256"], left["filing"]
+        except (ValueError, TypeError, KeyError):
+            continue  # 누구의 것인지 적히지 않은 잠금(로그인 창, 옛 판)
+        file = lock.with_suffix("")
+        state = states.setdefault(file, {})
+        if owner != sha256 and owner not in state.setdefault("history", {}):
+            state["history"][owner] = {"status": "submitting"}
+            changed[file] = state
+            others.append(name)
+    for file, state in changed.items():
         temporary = file.with_name(file.name + f".{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, file)
     for lock in locks:
         lock.unlink(missing_ok=True)
-    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
+    note = f" 중간에 끊긴 다른 신고({', '.join(others)})는 「확인 필요」로 남겼습니다." if others else ""
+    return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다." + note
 
 
 def cut_off(config: dict, output: str) -> str:
