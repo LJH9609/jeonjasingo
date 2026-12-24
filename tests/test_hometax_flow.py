@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from fake_hometax import body
 from hometax import conversion, popups
 
 
@@ -266,34 +267,48 @@ def test_wait_until_stops_as_soon_as_the_condition_holds():
         conversion._wait_until(lambda: False, 0.05, "시험", step=0.01)
 
 
-def test_validation_start_recognises_notice_progress_or_a_new_result():
-    filing = Path("증여_가상_G101500.01")
-    stale = f"{filing.name} [내용검증하기]가 완료"
-    assert not conversion._validation_started(Page(body=stale), filing, before=stale)  # 누르기 전 결과 그대로
-    assert conversion._validation_started(Page(body=stale + " 2026-10-20"), filing, before=stale)
-    assert conversion._validation_started(Page(body="[형식검증하기]가 진행중입니다. 파일 크기에 따라"), filing, before="")
+UPLOAD = Path("20261224G101500.01")
+# 누른 뒤 보낸 요청의 답이 왔고 더 기다리는 것이 없다
+REQUESTS = types.SimpleNamespace(idle=lambda: True, answered=True, mark=lambda: None, note=lambda: "")
+
+
+def watch(before: str) -> conversion._Validation:
+    return conversion._Validation(UPLOAD, 5, before, REQUESTS)
+
+
+def looks(seen, *bodies, times=conversion.STABLE_POLLS):
+    """본문을 차례로 보여 주고(마지막은 times번) 마지막 판정을 돌려준다."""
+    result = None
+    for text in [*bodies, *[bodies[-1]] * (times - 1)]:
+        result = seen.look(Page(body=text))
+    return result
+
+
+def test_validation_start_recognises_notice_or_progress_but_not_a_ticking_clock():
+    stale = body("앞파일.01")
+    seen = watch(stale)
+    assert looks(seen, body("앞파일.01", clock="29:31")) is None and not seen.started  # 시계만 바뀐 화면은 시작이 아니다
+    looks(seen, body("앞파일.01", state="progress"))
+    assert seen.started
+    seen = watch("")
     notice = Locator(text="이미 검증이 완료된 자료입니다. 다시 하시겠습니까?")
-    assert conversion._validation_started(Page(boxes=[notice]), filing, before="")
+    assert seen.look(Page(boxes=[notice])) is None and seen.started and notice.clicks[-1] == "click"
 
 
-def test_validation_finishes_only_after_progress_text_is_gone_and_the_result_is_new(monkeypatch):
-    filing = Path("증여_가상_G101500.01")
-    done = f"{filing.name} [내용검증하기]가 완료 되었습니다"
-    assert not conversion._validation_finished(Page(body=done + " [형식검증하기]가 진행중입니다"), filing, "", 0)
-    assert conversion._validation_finished(Page(body=done), filing, "이전", conversion.time.monotonic())
-    assert not conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic())  # 같은 결과
-    assert not conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic() - 11)
-    assert conversion._validation_finished(Page(body=done), filing, done, conversion.time.monotonic(), [True])
+def test_validation_finishes_only_after_progress_text_is_gone_and_the_result_is_ours():
+    done = body(UPLOAD.name)
+    assert looks(watch(""), body(UPLOAD.name, state="progress")) is None
+    assert looks(watch(""), done + "변환파일 검증 중입니다") is None  # 진행 모달
+    assert looks(watch(body()), done).name == UPLOAD.name
+    assert looks(watch(body()), done, times=2) is None  # 그려지는 중일 수 있어 잠깐 이어질 때까지 본다
 
 
-def test_format_error_stops_at_once_instead_of_waiting_for_content_validation():
-    filing = Path("상속_가상_G101000.01")
-    failed = (f"{filing.name} [형식검증하기]가 완료 되었습니다. "
-              "내용검증이 가능한 자료가 존재하지 않습니다. 오류내용 확인 후 다시 변환하세요.")
-    with pytest.raises(RuntimeError, match="형식검증 오류"):
-        conversion._validation_finished(Page(body=failed), filing, "이전 화면", conversion.time.monotonic())
-    # 누르기 전부터 있던 예전 오류 결과는 새 결과가 아니므로 아직 기다린다
-    assert not conversion._validation_finished(Page(body=failed), filing, failed, conversion.time.monotonic())
+def test_format_error_is_reported_only_for_the_uploaded_file():
+    failed = body(UPLOAD.name, bad=8, state="fail")
+    assert looks(watch(body()), failed).format_failed
+    stale = body("20261224G101000.01", 33, bad=8, state="fail")  # 앞 건의 오류 결과(2026-12-24 나 사건)
+    assert looks(watch(body()), stale) is None
+    assert looks(watch(stale), body("20261224G101000.01", 33, bad=8, state="fail", clock="29:01")) is None
 
 
 def test_receipt_wait_signs_a_certificate_window_without_asking(monkeypatch):
@@ -334,7 +349,6 @@ def test_receipt_wait_gives_up_with_a_hint(monkeypatch):
 
 
 def test_run_validation_clicks_once_while_in_progress_and_confirms_the_busy_notice(monkeypatch):
-    filing = Path("증여_가상_G101500.01")
     busy = Locator(text="전자파일 형식검증이 진행중입니다.")
 
     class Screen(Page):
@@ -358,11 +372,12 @@ def test_run_validation_clicks_once_while_in_progress_and_confirms_the_busy_noti
             if selector == "body":
                 self.polls += 1
                 if self.polls > 6:  # 진행이 끝나고 새 결과가 보인다
-                    return Locator(text=f"{filing.name} [내용검증하기]가 완료 되었습니다 새 결과")
-                return Locator(text="[형식검증하기]가 진행중입니다")
+                    return Locator(text=body(UPLOAD.name))
+                return Locator(text=body("앞파일.01", state="progress"))
             return super().locator(selector)
 
     screen = Screen()
     monkeypatch.setattr(conversion.time, "sleep", lambda s: None)
-    conversion._run_validation(screen, filing, before="이전 결과", finish_timeout=5)
+    result = conversion._run_validation(screen, UPLOAD, 5, REQUESTS, finish_timeout=5)
+    assert result.name == UPLOAD.name
     assert screen.clicks == 1 and conversion._CONFIRM in busy.clicks

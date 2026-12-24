@@ -19,7 +19,10 @@ def digest(filing: Path) -> str:
 
 
 def key(row) -> dict:
-    return {name: getattr(row, name) for name in ("name", "period", "form", "status", "tax_base", "payable")}
+    """파일과 맞는 것을 확인한 제출 목록 줄. 주민등록번호 앞자리는 지문으로도 남기지 않는다(날짜라 쉽게 되찾는다).
+    앞자리는 제출 단계마다 신고 파일을 다시 읽어 견준다(conversion._bound_row)."""
+    names = ("name", "period", "kind", "form", "filing_type", "status", "tax_base", "payable")
+    return {name: getattr(row, name) for name in names}
 
 
 def read() -> dict:
@@ -104,7 +107,14 @@ def release(sha256: str) -> str:
     return "확인 필요를 풀었습니다. 다시 진행할 수 있습니다."
 
 
+def forget(state: dict) -> None:
+    """앞 실행이 남긴 파일·제출 목록 짝을 지운다. 제출 이력(history)은 건드리지 않는다."""
+    if state.pop("active", None) is not None:
+        write(state)
+
+
 def remember(state: dict, sha256: str, row, page) -> None:
+    """확인이 끝난 짝만 적는다. 화면의 줄이 올린 파일과 맞는 것을 본 뒤(conversion._our_row)에만 부른다."""
     marker = uuid.uuid4().hex
     page.evaluate("value => { document.documentElement.dataset.yangdoseoksaHometax = value; }", marker)
     state["active"] = {"sha256": sha256, "row": key(row), "marker": marker}

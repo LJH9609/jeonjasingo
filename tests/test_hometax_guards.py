@@ -1,9 +1,11 @@
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from fake_hometax import body, filing as made_filing
 from hometax import conversion
 from hometax import checkpoint
 
@@ -15,39 +17,48 @@ def test_wetax_file_cannot_be_uploaded_as_hometax_even_with_same_form_code(tmp_p
         conversion.check_file("양도소득세", filing)
 
 
+def _looks(monkeypatch, before, *bodies, notice=None):
+    """「파일검증하기」를 누른 뒤 본문이 bodies 차례로 보일 때의 마지막 판정(마지막 본문은 여러 번 본다)."""
+    monkeypatch.setattr(conversion, "_in_progress", lambda page: "진행중" in page.text)
+    monkeypatch.setattr(conversion, "_confirm_notice", notice or (lambda *args: False))
+    watch = conversion._Validation(Path("synthetic_0a1b2c3d.01"), 5, before,
+                                   SimpleNamespace(idle=lambda: True, answered=True))
+    result = None
+    for text in [*bodies, *[bodies[-1]] * conversion.STABLE_POLLS]:
+        page = SimpleNamespace(text=text, inner_text=lambda text=text: text)
+        page.locator = lambda selector, page=page: page
+        result = watch.look(page)
+    return result
+
+
+OURS = "synthetic_0a1b2c3d.01"
+
+
 def test_old_validation_does_not_become_new_just_because_time_passed(monkeypatch):
-    filing = Path("synthetic.01")
-    text = f"{filing.name} [내용검증하기]가 완료 되었습니다"
-    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
-    monkeypatch.setattr(conversion, "_confirm_notice", lambda *args: False)
-
-    class Page:
-        def locator(self, selector):
-            return self
-
-        def inner_text(self):
-            return text
-
-    assert not conversion._validation_finished(Page(), filing, text, conversion.time.monotonic() - 100)
+    old = body("synthetic.01")
+    assert _looks(monkeypatch, old, old, body("synthetic.01", clock="12:00")) is None
+    monkeypatch.setattr(conversion, "UNCONFIRMED_WAIT", -1)  # 앞 결과만 계속 떠 있으면 성공이 아니라 멈춤이다
+    with pytest.raises(RuntimeError, match="확인하지 못해 멈췄습니다.*다른 파일의 검증 결과"):
+        _looks(monkeypatch, old, old)
 
 
 def test_previous_file_done_text_is_not_taken_as_this_file_result(monkeypatch):
     # 2026-10-30 실측: 앞 파일(가상일) 검증 완료 화면에 다음 파일(가상이) 이름만 올라가자 바로 완료로 판정했다.
-    filing = Path("가상이.01")
-    before = "가상일.01 [내용검증하기]가 완료 되었습니다"
-    after = "가상이.01 " + before
-    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
-    monkeypatch.setattr(conversion, "_confirm_notice", lambda *args: False)
+    before = body("가상일.01")
+    assert _looks(monkeypatch, before, body("가상일.01", slot=OURS)) is None  # 우리 이름은 올리기 칸에만 있다
+    assert _looks(monkeypatch, before, body("가상일.01", slot=OURS, state="progress"), body("가상일.01", slot=OURS)) is None
+    assert _looks(monkeypatch, before, body("가상일.01", state="progress"), body(OURS)).name == OURS
 
-    class Page:
-        def locator(self, selector):
-            return self
 
-        def inner_text(self):
-            return after
-
-    assert not conversion._validation_finished(Page(), filing, before, conversion.time.monotonic())
-    assert conversion._validation_finished(Page(), filing, before, conversion.time.monotonic(), [True])
+@pytest.mark.parametrize("seen, ok", [
+    ((body(OURS),), False),                                       # 숫자까지 앞 결과와 같고 새로 그려진 것을 못 봄
+    ((body(OURS, state="progress"), body(OURS)), True),           # 완료 표시가 사라졌다가 다시 나옴
+    ((body(OURS) + "검증 진행중", body(OURS)), False),             # 이름만 먼저 바뀌고 숫자는 앞 결과 그대로
+    ((body(OURS, bad=1),), True),                                 # 숫자가 달라짐
+    ((body(OURS, lines=6),), False),                              # 줄 수가 올린 파일과 다름
+])
+def test_result_that_cannot_be_told_from_the_previous_one_is_not_accepted(monkeypatch, seen, ok):
+    assert (_looks(monkeypatch, body("synthetic.01"), *seen) is not None) is ok
 
 
 def test_submit_requires_binding_to_a_verified_file_before_any_button_click(tmp_path, monkeypatch):
@@ -114,13 +125,17 @@ class BoundPage:
     def inner_text(self):
         return "접수 되었습니다. 123-2026-1-1234567890"
 
+    def on(self, event, handler):
+        pass
+
+    remove_listener = on
+
 
 def bind(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    filing = tmp_path / "synthetic.01"
-    filing.write_bytes(b"01G101500")
+    filing = made_filing(tmp_path, "증여세", "가상인", 100, file_name="synthetic.01")
     page = BoundPage()
-    row = conversion.Pending("가상인", "2026-10", "증여세", "미제출", 100, 10)
+    row = conversion.Pending("가상인", "2026년1월", "증여세", "미제출", 100, 10, filing_type="정기신고")
     checkpoint.remember({}, checkpoint.digest(filing), row, page)
 
     @contextmanager
@@ -129,6 +144,8 @@ def bind(tmp_path, monkeypatch):
 
     monkeypatch.setattr(conversion, "hometax_page", browser)
     monkeypatch.setattr(conversion, "_pending_rows", lambda page: [row])
+    monkeypatch.setattr(conversion, "LIST_STEP", 0)
+    monkeypatch.setattr(conversion, "LIST_WAIT", 0.05)
     return filing, page, row
 
 
@@ -161,11 +178,32 @@ def test_failure_after_submit_click_is_durable_and_blocks_automatic_resubmission
     assert len(page.clicked) == 1
 
 
+def test_list_that_changed_while_the_user_window_was_open_is_not_submitted(user_says_yes, tmp_path, monkeypatch):
+    """「예」를 누르는 사이 다른 신고가 목록에 늘었다. 단추를 누르지 않고 이력도 남기지 않는다."""
+    filing, page, row = bind(tmp_path, monkeypatch)
+    monkeypatch.setattr(checkpoint, "locked", _null)  # 잠금(msvcrt)은 다른 시험이 본다. 리눅스 CI에서도 돌게
+    rows = [row]
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: [replace(r, listed=len(rows)) for r in rows])
+    approved = conversion.submit_guard.user_approved
+
+    @contextmanager
+    def slow_user(*args):
+        with approved(*args):
+            rows.append(replace(row, name="가상타인"))
+            yield
+
+    monkeypatch.setattr(conversion.submit_guard, "user_approved", slow_user)
+    with pytest.raises(RuntimeError, match="다른 신고가 함께"):
+        conversion.submit(filing, tmp_path)
+    assert not page.clicked and not checkpoint.read().get("history")
+
+
 def test_receipt_number_is_recorded_before_saving_pdfs(user_says_yes, tmp_path, monkeypatch):
     filing, page, row = bind(tmp_path, monkeypatch)
     confirmed = []
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: confirmed.append(text))
     monkeypatch.setattr(conversion, "_wait_receipt", lambda *args: None)
+    monkeypatch.setattr(conversion, "_settled_rows", lambda page: [row])
     monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])  # 양도세: 두 번째 확인 없음
 
@@ -187,6 +225,7 @@ def test_unreadable_receipt_number_stops_with_a_reason_and_blocks_resubmission(u
     monkeypatch.setattr(page, "inner_text", lambda: "접수 되었습니다.")  # 접수번호가 보이지 않는 화면
     monkeypatch.setattr(conversion, "_confirm", lambda page, text: None)
     monkeypatch.setattr(conversion, "_wait_receipt", lambda *args: None)
+    monkeypatch.setattr(conversion, "_settled_rows", lambda page: [row])
     monkeypatch.setattr(conversion, "_wait_until", lambda *args, **kwargs: None)
     monkeypatch.setattr(conversion.popups, "visible_messages", lambda page: [])
     with pytest.raises(RuntimeError, match="접수번호를 읽지 못했습니다"):
@@ -287,10 +326,8 @@ def test_renumbered_upload_name_counts_as_the_same_file_only():
 
 
 def test_late_rerun_notice_is_confirmed_and_old_result_is_not_taken_as_new(monkeypatch):
-    filing = Path("synthetic.01")
-    old = f"{filing.name} [내용검증하기]가 완료 되었습니다 이전"
-    state = {"body": old, "notice": True, "confirmed": 0}
-    monkeypatch.setattr(conversion, "_in_progress", lambda page: False)
+    old = body("synthetic.01")
+    state = {"notice": True, "confirmed": 0}
 
     def confirm(page, text):
         if text == conversion.RERUN_NOTICE and state["notice"]:
@@ -299,22 +336,10 @@ def test_late_rerun_notice_is_confirmed_and_old_result_is_not_taken_as_new(monke
             return True
         return False
 
-    monkeypatch.setattr(conversion, "_confirm_notice", confirm)
-
-    class Page:
-        def locator(self, selector):
-            return self
-
-        def inner_text(self):
-            return state["body"]
-
-    observed = []
-    # 업로드로 본문이 바뀌어 시작 판정이 먼저 끝난 경우: before에는 업로드 전 같은 파일의 이전 결과가 있다.
-    assert not conversion._validation_finished(Page(), filing, old, 0, observed)
+    assert _looks(monkeypatch, old, old, body("synthetic.01", clock="29:00"), notice=confirm) is None  # 아직 예전 결과
     assert state["confirmed"] == 1
-    assert not conversion._validation_finished(Page(), filing, old, 0, observed)  # 아직 예전 결과
-    state["body"] = f"{filing.stem} (2){filing.suffix} [내용검증하기]가 완료 되었습니다 새 결과"
-    assert conversion._validation_finished(Page(), filing, old, 0, observed)
+    state["notice"] = True
+    assert _looks(monkeypatch, old, old, body("synthetic.01", state="progress"), body(OURS), notice=confirm).name == OURS
 
 
 @pytest.mark.parametrize("still_visible,expected", [(True, False), (False, True)])
@@ -558,8 +583,8 @@ def test_user_submit_keeps_the_record_when_the_screen_cannot_be_moved(tmp_path, 
 
 def test_user_submit_timeout_after_list_changed_keeps_the_file_blocked(tmp_path, monkeypatch):
     filing, page, row, moved = waiting(tmp_path, monkeypatch)
-    rows = iter([[row], []])  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
-    monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows))
+    rows = iter([[row]] * conversion.LIST_SAME)  # 시작 때는 미제출 한 건, 시간이 다 됐을 때는 목록이 바뀌었다(눌렀을 수 있음)
+    monkeypatch.setattr(conversion, "_pending_rows", lambda page: next(rows, []))
     with pytest.raises(checkpoint.NeedsCheck):
         conversion.wait_for_user_submit(filing, tmp_path, timeout=0, poll=0)
     assert not moved
