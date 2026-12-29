@@ -1,4 +1,5 @@
 PySide6==6.11.2
+openpyxl==3.1.5
 pytest==9.1.1
 ruff==0.16.6
 # 위택스 납부서 시험(tests/test_wetax_slip.py): pypdf로 읽고 reportlab으로 가상 PDF를 만든다
