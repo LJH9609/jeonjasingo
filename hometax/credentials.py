@@ -462,7 +462,7 @@ def _load_from_legacy(
     )
 
 
-def load(*, vault: Any = None, consumer: str = CONSUMER) -> HometaxCredentials:
+def load(*, vault: Any = None, consumer: str = CONSUMER, vault_only: bool = False) -> HometaxCredentials:
     """홈택스 로그인 정보를 공통 금고 우선으로 읽고, 미등록 시 구형 DPAPI 파일로 폴백한다.
 
     - 인증서 비밀번호는 ``resolve_hometax_cert_password`` 순서
@@ -505,6 +505,8 @@ def load(*, vault: Any = None, consumer: str = CONSUMER) -> HometaxCredentials:
                 vault=active_vault,
             )
 
+    if vault_only:
+        raise NeedLoginError("hometax")
     legacy = _load_from_legacy(vault=active_vault, jhv=jhv)
     if legacy is not None:
         return legacy

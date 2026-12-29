@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import sys
 import time
 import urllib.parse
@@ -364,12 +365,18 @@ def _handle_notice_rejection(notices: list[str], *, target: str, vault: Any) -> 
     return msg
 
 
-def login(*, vault: Any = None) -> str:
+def login(*, vault: Any = None, lookup_page=None) -> str:
     """아이디 로그인 뒤 이어지는 인증서 창까지 금고 우선순위(hometax.cert_password → cert → hometax.password)로 처리한다."""
-    loaded = credentials.load(vault=vault) if vault is not None else credentials.load()
+    if lookup_page is not None:
+        url = urllib.parse.urlsplit(lookup_page.url)
+        if url.scheme != "https" or url.netloc not in {"www.hometax.go.kr", "hometax.go.kr"}:
+            raise RuntimeError("홈택스 조회 창을 확인하지 못했습니다.")
+        loaded = credentials.load(vault=vault, vault_only=True)
+    else:
+        loaded = credentials.load(vault=vault) if vault is not None else credentials.load()
     creds = _unpack_credentials(loaded)
     print("STEP 로그인: 전용 Chrome 연결", flush=True)
-    with hometax_page() as page:
+    with (hometax_page() if lookup_page is None else nullcontext(lookup_page)) as page:
         page.wait_for_load_state("domcontentloaded")
         header = wait_header(page)  # 머리글이 그려지기 전에 판정하지 않는다(2026-12-19)
         if header == "in" or is_logged_in(page):
@@ -377,9 +384,13 @@ def login(*, vault: Any = None) -> str:
         if header != "cert" and _cert_password(page) is None:
             print("STEP 로그인: 아이디 로그인", flush=True)
             try:
-                _enter_id_login(page, creds.user_id, creds.password)
+                if lookup_page is None:
+                    _enter_id_login(page, creds.user_id, creds.password)
+                else:
+                    _open_id_login(page, creds.user_id, creds.password)
             except Exception:
-                runlog.snapshot(page, "login")  # 멈춘 화면(스크린샷·가린 글자 일부)을 실행 기록에 남긴다
+                if lookup_page is None:
+                    runlog.snapshot(page, "login")
                 raise
         # 아이디 로그인 뒤 인증서 창이 두 번 이어서 뜬다(2026-10-19 실측). 비밀번호가 틀리면
         # 인증서가 잠길 수 있어 오류 알림이 보이면 더 넣지 않고 금고에 auth_rejected를 보고한다.
@@ -453,6 +464,8 @@ def login(*, vault: Any = None) -> str:
         credentials.report_login("hometax", ok=True, vault=creds.vault)
         if signed_any and creds.cert_source not in ("hometax", "legacy"):
             credentials.report_login(creds.cert_source, ok=True, vault=creds.vault)
+        if lookup_page is not None:
+            page.remove_listener("dialog", on_dialog)
         return "로그인했습니다."
 
 

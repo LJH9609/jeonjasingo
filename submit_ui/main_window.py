@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .batch import accept_file_drag, dropped_paths, open_batch_dialog
 from .engagement import open_engagement_dialog
+from .clients import ClientsDialog
 from .hometax import open_hometax_dialog
 from .wetax import open_wetax_dialog
 
@@ -33,6 +34,8 @@ class MainWindow(QWidget):
             ("위택스 신고", "개인지방소득세 양도소득분 신고 파일(.Y13)을 신고합니다.", lambda: self.open("wetax")),
             ("일괄 신고", "칸마다 한 사람의 신고 파일(.01·.Y13)과 PDF를 넣고 위택스 먼저 순서로 신고합니다.",
              lambda: self.open("batch")),
+            ("홈택스 수임 고객 조회 (시범)", "기장대리·신고대리 고객을 임시로 표시합니다.",
+             lambda: ClientsDialog(self).exec()),
             ("홈택스 수임동의 신청", "사업자가 아닌 개인 고객의 수임동의 신청서를 입력하고 서류 3개를 첨부합니다.",
              lambda: self.open("engagement")),
         ]:
