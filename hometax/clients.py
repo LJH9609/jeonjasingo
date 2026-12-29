@@ -1,4 +1,4 @@
-"""사용자가 조회해 둔 수임 표 읽기 전용 시범 기능. 실제 로그인 화면 구조는 미확인."""
+"""수임 고객 조회. 실제 로그인 화면 구조는 미확인."""
 
 import json
 import os
@@ -8,7 +8,8 @@ import sys
 from urllib.parse import urlsplit
 
 import runtime_env
-from .browser import FIRST_CONNECT_MS, PORT
+from .browser import MAIN_URL
+from .credentials import AuthBlockedCredentialError, AuthRejectedError, NeedLoginError
 
 TITLES = {
     "bookkeeping": "기장대리 수임납세자 조회",
@@ -150,20 +151,53 @@ def _read(browser, scope):
     return first
 
 
+def _navigate(page, scope):
+    title = TITLES[scope]
+    menu = page.get_by_text(title, exact=True).filter(visible=True)
+    if not menu.count():
+        page.get_by_text("전체메뉴", exact=True).filter(visible=True).click()
+    if not _home(page):
+        raise Unverified
+    menu.click()
+    main = page.get_by_role("main")
+    main.get_by_role("heading", name=title, exact=True).wait_for()
+    if not _home(page) or page.locator('[role=dialog]:visible, [role=alert]:visible').count():
+        raise Unverified
+    # 조회 전부터 있던 행을 새 결과로 내보내지 않는다.
+    rows = main.locator("table:visible > tbody > tr:visible")
+    previous = rows.element_handles()
+    main.get_by_role("button", name="조회", exact=True).click()
+    for row in previous:
+        page.wait_for_function("row => !row.isConnected", arg=row)
+    rows.first.wait_for()
+
+
 def _current(scope):
     if not runtime_env.in_env() or os.getenv("DEBUG") or os.getenv("PWDEBUG"):
         raise Unverified
     runtime_env.browser_python()
+    from contextlib import redirect_stdout
     from playwright.sync_api import sync_playwright
     from submit_guard import playwright_lock
+    from .login import login, wait_header
 
-    # hometax_page는 창을 열거나 이동할 수 있어 기존 전용 창에만 연결한다.
     with sync_playwright() as engine:
         playwright_lock.install()
-        browser = engine.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{PORT}", timeout=FIRST_CONNECT_MS
-        )
-        return _read(browser, scope)
+        browser = engine.chromium.launch(channel="chrome", headless=True)
+        try:
+            page = browser.new_page(accept_downloads=False)
+            page.set_default_timeout(20000)
+            page.goto(MAIN_URL, wait_until="domcontentloaded")
+            if not _home(page):
+                raise Unverified
+            with open(os.devnull, "w") as sink, redirect_stdout(sink):
+                result = login(lookup_page=page)
+            if result not in ("로그인했습니다.", "이미 로그인되어 있습니다.") or wait_header(page) != "in":
+                raise Unverified
+            _navigate(page, scope)
+            return _read(browser, scope)
+        finally:
+            browser.close()
 
 
 def lookup(request):
@@ -184,6 +218,10 @@ def lookup(request):
     scope = request["scope"]
     try:
         rows = _current(scope)
+    except NeedLoginError:
+        return {"status": "need_login"}
+    except (AuthBlockedCredentialError, AuthRejectedError):
+        return {"status": "auth_blocked"}
     except Exception:
         return {"status": "unverified"}
     response = {"scope": scope, "source": TITLES[scope], "experimental": True}
@@ -204,9 +242,14 @@ def main():
     except ValueError:
         response = {"status": "invalid_input"}
     else:
-        response = lookup(request)
+        if request != {"operation": "select_clients"}:
+            response = {"status": "invalid_input"}
+        else:
+            from submit_ui.clients import select_clients
+
+            response = select_clients()
     print(json.dumps(response))
-    return 0 if response["status"] in {"ok", "empty", "not_in_view"} else 1
+    return 0 if response["status"] in {"selected", "cancelled"} else 1
 
 
 if __name__ == "__main__":
