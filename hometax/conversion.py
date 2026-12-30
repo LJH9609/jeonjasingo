@@ -38,6 +38,7 @@ from . import checkpoint, credentials, login as login_module, popups, received, 
 from .amounts import file_amounts, installment
 from .batch import late_filing_reason
 from .browser import MAIN_URL, hometax_page
+from .comparison import DIFFERENT, SAME, UNKNOWN, verdict as _verdict
 from .login import login
 from .receipt_name import rename_hint, rename_outputs
 
@@ -867,7 +868,6 @@ def _after_accepted(page, filing: Path, state: dict, sha256: str, row, out_dir: 
 
 
 COMPARE_STEP, COMPARE_PREFIX = checkpoint.COMPARE_STEP, checkpoint.COMPARE_PREFIX  # 신고 창이 이 줄들을 찾는다
-SAME, DIFFERENT, UNKNOWN = checkpoint.COMPARE_SAME, "다름", "확인 못 함"
 
 
 _MASKS = "*○〇◯●"  # 화면이 성명 일부를 가릴 때 쓰는 글자(전각 ＊는 아래에서 *가 된다)
@@ -962,10 +962,6 @@ def _one_word(text: str, words) -> str:
 def _screen_period(text: str) -> str:
     found = re.search(r"(\d{4})\s*[년./-]?\s*(\d{1,2})(?!\d)", text)
     return f"{found[1]}{int(found[2]):02d}" if found else ""
-
-
-def _verdict(file_value: str, screen_value: str) -> str:
-    return UNKNOWN if not file_value or not screen_value else SAME if file_value == screen_value else DIFFERENT
 
 
 def _person(tax: str, people, screen: str, front: str) -> tuple[str, str, str, str, bool]:
